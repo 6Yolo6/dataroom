@@ -1,5 +1,5 @@
 import request from '@/dataRoom/utils/request'
-import type { AgentTask } from './types'
+import type { AgentTask, ModelSource, ModelSourceInput, ModelSourceList } from './types'
 
 /**
  * Agent 基础信息 API
@@ -58,4 +58,11 @@ export const agentTaskApi = {
   delete(threadId: string) {
     return request.post<boolean>(`/dataRoom/agent/task/delete/${threadId}`)
   },
+}
+
+export const modelSourceApi = {
+  list: () => request.get<ModelSourceList>('/dataRoom/agent/sources'),
+  save: (input: ModelSourceInput) => request.post<ModelSource>('/dataRoom/agent/sources/save', input),
+  setDefault: (id: string) => request.post<boolean>(`/dataRoom/agent/sources/${id}/default`),
+  delete: (id: string) => request.post<boolean>(`/dataRoom/agent/sources/${id}/delete`),
 }

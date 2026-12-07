@@ -24,20 +24,29 @@
         </dependency>
         <!-- AgentScope：对话式大屏设计 Agent -->
         <dependency>
+            <groupId>com.gccloud.gcpaas</groupId>
+            <artifactId>dataRoom-agent-compat</artifactId>
+            <version>3.5.0</version>
+        </dependency>
+        <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-harness</artifactId>
+            <exclusions><exclusion><groupId>io.agentscope</groupId><artifactId>agentscope-core</artifactId></exclusion></exclusions>
         </dependency>
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-agui-spring-boot-starter</artifactId>
+            <exclusions><exclusion><groupId>io.agentscope</groupId><artifactId>agentscope-core</artifactId></exclusion></exclusions>
         </dependency>
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-model-dashscope</artifactId>
+            <exclusions><exclusion><groupId>io.agentscope</groupId><artifactId>agentscope-core</artifactId></exclusion></exclusions>
         </dependency>
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-extensions-model-openai</artifactId>
+            <exclusions><exclusion><groupId>io.agentscope</groupId><artifactId>agentscope-core</artifactId></exclusion></exclusions>
         </dependency>
     </dependencies>
 
@@ -57,6 +66,8 @@
                 <configuration>
                     <mainClass>com.gccloud.gcpaas.dataroom.server.DataRoomApplication</mainClass>
                     <includeSystemScope>true</includeSystemScope>
+                    <!-- The compat artifact contains the relocated AgentScope runtime. -->
+                    <excludeGroupIds>io.agentscope</excludeGroupIds>
                 </configuration>
             </plugin>
         </plugins>

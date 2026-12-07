@@ -69,10 +69,12 @@ const sanitizingFetch: HttpAgentFetchFn = async (url, requestInit) => {
  */
 export class AgentChatClient {
   private readonly threadId: string
+  private readonly sourceId: string
   private activeAgent: HttpAgent | null = null
 
-  constructor(threadId: string) {
+  constructor(threadId: string, sourceId = '') {
     this.threadId = threadId
+    this.sourceId = sourceId
   }
 
   /**
@@ -86,6 +88,7 @@ export class AgentChatClient {
     if (tokenValue) {
       headers[getCookieName()] = tokenValue
     }
+    if (this.sourceId) headers['X-Agent-Id'] = `dataroom-designer--${this.sourceId}`
     const agent = new HttpAgent({
       url: `${import.meta.env.VITE_API_BASE_URL}/agui/run`,
       headers,

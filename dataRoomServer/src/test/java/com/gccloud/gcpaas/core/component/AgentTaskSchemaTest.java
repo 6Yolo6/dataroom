@@ -293,7 +293,8 @@ class AgentTaskSchemaTest {
     }
 
     private String readSql(String name) throws Exception {
-        return Files.readString(resolvePath("../doc/sql/" + name, "doc/sql/" + name));
+        // Compare SQL content consistently for Windows CRLF and Unix LF checkouts.
+        return Files.readString(resolvePath("../doc/sql/" + name, "doc/sql/" + name)).replace("\r\n", "\n");
     }
 
     private Path resolveH2Ddl() {

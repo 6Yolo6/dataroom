@@ -33,6 +33,15 @@ const service: AxiosInstance = axios.create({
   }
 })
 
+// Model-source failures must not send Axios request bodies (which contain an API Key) to the console.
+const logRequestError = (label: string, error: unknown) => {
+  if (axios.isAxiosError(error) && error.config?.url?.startsWith('/dataRoom/agent/sources')) {
+    console.error(label, { code: error.code, status: error.response?.status })
+    return
+  }
+  console.error(label, error)
+}
+
 /**
  * 请求拦截器
  */
@@ -46,7 +55,7 @@ service.interceptors.request.use(
     }
     return config
   }, (error) => {
-    console.error('请求错误:', error)
+    logRequestError('请求错误:', error)
     return Promise.reject(error)
   },
 )
@@ -76,7 +85,7 @@ service.interceptors.response.use(
     }
   },
   (error) => {
-    console.error('响应错误:', error)
+    logRequestError('响应错误:', error)
     ElMessage.error('请确定服务是否能够正常连接或请求报文是否正确')
     return Promise.reject(error)
   }

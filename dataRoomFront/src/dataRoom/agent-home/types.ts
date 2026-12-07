@@ -26,6 +26,8 @@ export interface ChatMessage {
   id: string
   role: 'user' | 'assistant' | 'tool'
   content: string
+  modelSourceId?: string
+  modelLabel?: string
   /** 思考过程（可折叠展示） */
   reasoning?: string
   /** 工具名称（role=tool 时存在） */
@@ -34,4 +36,25 @@ export interface ChatMessage {
   toolStatus?: 'running' | 'success' | 'error'
   /** 关联的大屏结果卡片 */
   pageResult?: PageResult
+}
+
+export interface ModelSource {
+  id: string
+  name: string
+  provider: 'responses' | 'openai' | 'dashscope'
+  modelName: string
+  baseUrl: string
+  apiKeyConfigured: boolean
+  enabled: boolean
+  stream: boolean
+  reasoningEffort: string
+  enableThinking: boolean
+  maxIters: number
+  responsesTimeoutSeconds: number
+}
+export type ModelSourceInput = Omit<ModelSource, 'id' | 'apiKeyConfigured'> & { id?: string; apiKey: string }
+export interface ModelSourceList {
+  defaultSourceId: string
+  sources: ModelSource[]
+  canManage: boolean
 }

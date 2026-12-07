@@ -78,6 +78,11 @@ export const appRoutes: RouteRecordRaw[] = [
             component: () => import('@/dataRoom/ai-generation/index.vue'),
           },
           {
+            path: 'model-sources',
+            name: 'consoleModelSources',
+            component: () => import('@/dataRoom/agent-models/index.vue'),
+          },
+          {
             path: 'access-log',
             redirect: '/dataRoom/console/log',
           },

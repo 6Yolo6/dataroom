@@ -7,9 +7,10 @@ import { v4 as uuidv4 } from 'uuid'
 import TaskSidebar from './components/TaskSidebar.vue'
 import ChatPanel from './components/ChatPanel.vue'
 import { AgentChatClient, extractPageResult } from './chat/AgentChatClient'
-import { agentApi, agentTaskApi } from './api'
+import { agentTaskApi, modelSourceApi } from './api'
+import ModelSourceSettings from '../agent-models/index.vue'
 import { pageApi } from '@/dataRoom/page/api'
-import type { AgentTask, ChatMessage, PageResult } from './types'
+import type { AgentTask, ChatMessage, PageResult, ModelSourceList } from './types'
 
 const router = useRouter()
 
@@ -19,16 +20,19 @@ const sidebarCollapsed = ref(false)
 const currentThreadId = ref('')
 const messages = ref<ChatMessage[]>([])
 const running = ref(false)
-/** 后端配置的大模型名称，展示在输入框底部 */
-const modelName = ref('')
-
-const loadModelName = async () => {
+const sourceList = ref<ModelSourceList>({ defaultSourceId: '', sources: [], canManage: false })
+const selectedSourceId = ref('')
+const taskModelLabel = ref('')
+const settingsOpen = ref(false)
+const selectedSource = computed(() => sourceList.value.sources.find(s => s.id === selectedSourceId.value))
+const modelName = computed(() => taskModelLabel.value || (selectedSource.value ? selectedSource.value.name : '未配置模型源'))
+const loadModelSources = async () => {
   try {
-    const info = await agentApi.model()
-    modelName.value = info.modelName
-  } catch (error) {
-    console.error('加载模型信息失败:', error)
-  }
+    sourceList.value = await modelSourceApi.list()
+    if (!currentThreadId.value && !sourceList.value.sources.some(s => s.id === selectedSourceId.value && s.enabled)) {
+      selectedSourceId.value = sourceList.value.defaultSourceId
+    }
+  } catch { /* request interceptor displays errors */ }
 }
 
 /**
@@ -60,7 +64,7 @@ const loadTasks = async () => {
 
 onMounted(() => {
   loadTasks()
-  loadModelName()
+  loadModelSources()
 })
 
 const handleNewTask = () => {
@@ -70,6 +74,8 @@ const handleNewTask = () => {
   }
   currentThreadId.value = ''
   messages.value = []
+  taskModelLabel.value = ''
+  if (!selectedSource.value?.enabled) selectedSourceId.value = sourceList.value.defaultSourceId
 }
 
 const handleSelectTask = async (task: AgentTask) => {
@@ -81,6 +87,10 @@ const handleSelectTask = async (task: AgentTask) => {
     const detail = await agentTaskApi.detail(task.threadId)
     currentThreadId.value = detail.threadId
     messages.value = parseTranscript(detail.transcript)
+    const sourceMessage = messages.value.find(message => message.role === 'user' && message.modelSourceId)
+    selectedSourceId.value = sourceMessage?.modelSourceId || ''
+    taskModelLabel.value = sourceMessage?.modelLabel || '旧任务（未记录模型源）'
+
   } catch (error) {
     console.error('加载任务详情失败:', error)
   }
@@ -152,12 +162,18 @@ const parseTranscript = (transcript?: string): ChatMessage[] => {
 }
 
 const handleSend = async (text: string) => {
+  if (!selectedSourceId.value || !selectedSource.value?.enabled) {
+    ElMessage.warning(currentThreadId.value ? '该任务的模型源未记录、已停用或已删除，请新建任务并选择可用模型源' : '请先添加并选择一个模型源')
+    if (!currentThreadId.value && sourceList.value.canManage) settingsOpen.value = true
+    return
+  }
   const isNewTask = !currentThreadId.value
   if (isNewTask) {
     currentThreadId.value = uuidv4()
   }
   const threadId = currentThreadId.value
-  messages.value.push({ id: uuidv4(), role: 'user', content: text })
+  taskModelLabel.value ||= modelName.value
+  messages.value.push({ id: uuidv4(), role: 'user', content: text, modelSourceId: selectedSourceId.value, modelLabel: taskModelLabel.value })
   // 立即创建回复占位消息：Agent 名称头部与执行状态即时可见，不等首个文本增量
   messages.value.push({ id: uuidv4(), role: 'assistant', content: '' })
   const placeholderIndex = messages.value.length - 1
@@ -188,7 +204,7 @@ const handleSend = async (text: string) => {
     return index
   }
 
-  chatClient = new AgentChatClient(threadId)
+  chatClient = new AgentChatClient(threadId, selectedSourceId.value)
   try {
     await chatClient.run(text, {
       onTextDelta: (messageId, delta) => {
@@ -330,8 +346,12 @@ const persistTask = async (threadId: string, firstText: string, isNewTask: boole
           <Fold v-else />
         </el-icon>
         <span class="agent-home__title" :title="currentTaskTitle">{{ currentTaskTitle }}</span>
+        <el-button v-if="sourceList.canManage" class="agent-home__model-settings" text :disabled="running" @click="settingsOpen = true">模型配置</el-button>
       </header>
-      <ChatPanel :messages="messages" :running="running" :model-name="modelName" @send="handleSend" @abort="handleAbort" />
+      <ChatPanel :messages="messages" :running="running" :model-name="modelName" :sources="sourceList.sources" :source-id="selectedSourceId" :source-locked="!!currentThreadId" @source-change="selectedSourceId = $event" @send="handleSend" @abort="handleAbort" />
+      <el-drawer v-model="settingsOpen" title="模型源管理" size="min(1050px, 95vw)" destroy-on-close>
+        <ModelSourceSettings @changed="loadModelSources" />
+      </el-drawer>
     </div>
   </div>
 </template>
@@ -376,6 +396,8 @@ const persistTask = async (threadId: string, firstText: string, isNewTask: boole
     border-bottom: 1px solid var(--el-border-color-light);
     background: var(--el-bg-color);
   }
+
+  &__model-settings { margin-left: auto; z-index: 1; }
 
   &__collapse-btn {
     font-size: 18px;

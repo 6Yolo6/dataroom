@@ -28,6 +28,11 @@ const consoleMenus: ConsoleMenuItem[] = [
     path: '/dataRoom/console/log',
   },
   {
+    key: 'model-sources',
+    label: '模型源配置',
+    path: '/dataRoom/console/model-sources',
+  },
+  {
     key: 'ai-generation',
     label: 'AI生成',
     path: '/dataRoom/console/ai-generation',

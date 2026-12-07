@@ -38,12 +38,15 @@ public class AgentProperties {
      */
     private String internalTokenAccount = "admin";
 
+    /** Credential store must be outside the Agent-readable workspace. */
+    private String modelStoreDir = "./data/agent-models";
+
     private Model model = new Model();
 
     @Data
     public static class Model {
         /**
-         * 模型提供方：dashscope（阿里百炼）/ openai（OpenAI 及兼容端点，如 DeepSeek、Kimi）
+         * 模型提供方：responses（Responses API）/ openai（Chat Completions）/ dashscope（阿里百炼）
          */
         private String provider = "dashscope";
 
@@ -76,5 +79,12 @@ public class AgentProperties {
          * 最大推理迭代次数
          */
         private int maxIters = 30;
+
+        /** Optional Responses reasoning effort; omitted unless explicitly configured. */
+        private String reasoningEffort;
+
+        /** Responses first-chunk/idle timeout in seconds, without automatic model retries. */
+        private int responsesTimeoutSeconds = 300;
+
     }
 }

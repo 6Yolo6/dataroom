@@ -3,7 +3,7 @@ import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ScrollbarInstance } from 'element-plus'
 import { Top, CircleCloseFilled, Plus } from '@element-plus/icons-vue'
 import userAvatar from '@/dataRoom/assets/xc.png'
-import type { ChatMessage } from '../types'
+import type { ChatMessage, ModelSource } from '../types'
 import MessageItem from './MessageItem.vue'
 
 const props = defineProps<{
@@ -11,11 +11,15 @@ const props = defineProps<{
   running: boolean
   /** 后端配置的大模型名称，展示在输入框底部 */
   modelName?: string
+  sources?: ModelSource[]
+  sourceId?: string
+  sourceLocked?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'send', text: string): void
   (e: 'abort'): void
+  (e: 'source-change', id: string): void
 }>()
 
 const inputText = ref('')
@@ -178,7 +182,10 @@ const shouldShowAgentHeader = (index: number): boolean => {
             </button>
           </el-tooltip>
           <div class="chat-panel__actions-right">
-            <span v-if="modelName" class="chat-panel__model-name">{{ modelName }}</span>
+            <span v-if="sourceLocked" class="chat-panel__model-name" :title="modelName">{{ modelName }}</span>
+            <el-select v-else :model-value="sourceId" class="chat-panel__source-select" placeholder="先配置模型源" aria-label="选择模型源" :disabled="running" @update:model-value="emit('source-change', String($event))">
+              <el-option v-for="source in sources" :key="source.id" :value="source.id" :label="source.name" :disabled="!source.enabled || !source.apiKeyConfigured"><span>{{ source.name }}</span><span class="chat-panel__source-id">{{ source.modelName }}</span></el-option>
+            </el-select>
             <button v-if="running" type="button" class="chat-panel__icon-button chat-panel__stop" title="停止" aria-label="停止" @click="emit('abort')">
               <el-icon><CircleCloseFilled /></el-icon>
             </button>
@@ -424,7 +431,12 @@ const shouldShowAgentHeader = (index: number): boolean => {
     gap: 10px;
   }
 
+  &__source-id { margin-left: 12px; color: var(--el-text-color-secondary); font-size: 12px; }
+
+  &__source-select { width: 270px; max-width: 40vw; }
+
   &__model-name {
+    max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     padding: 5px 8px;
     border-radius: 8px;
     font-size: 14px;

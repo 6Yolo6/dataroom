@@ -139,7 +139,7 @@ const formatRelativeTime = (value?: string): string => {
 
     <div class="task-sidebar__list-title">任务 ({{ tasks.length }})</div>
 
-    <div v-loading="loading" class="task-sidebar__list">
+    <div v-loading="loading ?? false" class="task-sidebar__list">
       <el-scrollbar height="100%">
         <div class="task-sidebar__list-content">
           <el-empty v-if="!loading && tasks.length === 0" description="暂无任务" :image-size="60" />

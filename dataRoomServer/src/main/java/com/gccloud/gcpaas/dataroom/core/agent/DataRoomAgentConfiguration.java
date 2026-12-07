@@ -1,6 +1,7 @@
 package com.gccloud.gcpaas.dataroom.core.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gccloud.gcpaas.dataroom.core.agent.responses.ResponsesModel;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.model.Model;
@@ -82,6 +83,8 @@ public class DataRoomAgentConfiguration {
     @Resource
     private AgentProperties agentProperties;
     @Resource
+    private ModelSourceService modelSourceService;
+    @Resource
     private InternalMcpTokenService internalMcpTokenService;
     @Resource
     private Environment environment;
@@ -106,16 +109,31 @@ public class DataRoomAgentConfiguration {
      */
     @org.springframework.context.annotation.Bean
     public AguiAgentRegistryCustomizer dataRoomAguiAgentRegistryCustomizer() {
-        return registry -> registry.registerFactory(AGENT_ID, this::createAgent);
+        return registry -> {
+            registry.registerFactory(AGENT_ID, this::createAgent);
+            Runnable register = () -> modelSourceService.sourceIds().forEach(id ->
+                    registry.registerFactory(AGENT_ID + "--" + id, () -> createAgent(modelSourceService.resolve(id), id)));
+            register.run();
+            modelSourceService.setChangeListener(register);
+        };
     }
 
     private Agent createAgent() {
-        AgentProperties.Model modelConfig = agentProperties.getModel();
+        if (modelSourceService != null && modelSourceService.hasDefault()) {
+            String id = modelSourceService.defaultSourceId();
+            return createAgent(modelSourceService.resolve(id), id);
+        }
+        return createAgent(agentProperties.getModel(), null);
+    }
+
+    private Agent createAgent(AgentProperties.Model modelConfig, String sourceId) {
+        Model configuredModel = buildModel(modelConfig);
+        if (sourceId != null) configuredModel = new SourceBoundModel(sourceId, modelSourceService, configuredModel);
         HarnessAgent.Builder builder = HarnessAgent.builder()
                 .name(AGENT_ID)
                 .agentId(AGENT_ID)
                 .sysPrompt(resolveSystemPrompt())
-                .model(buildModel(modelConfig))
+                .model(configuredModel)
                 .workspace(workspacePath)
                 .maxIters(modelConfig.getMaxIters())
                 // 安全边界：禁止任意命令执行与网页访问，Agent 只能通过 MCP 工具操作系统
@@ -143,6 +161,10 @@ public class DataRoomAgentConfiguration {
             log.warn("dataroom.agent.model.api-key 未配置，Agent 调用模型将失败，请在环境变量中配置对应密钥");
         }
         String provider = StringUtils.defaultIfBlank(modelConfig.getProvider(), "dashscope").trim().toLowerCase();
+        if ("responses".equals(provider)) {
+            return new ResponsesModel(modelConfig.getApiKey(), modelConfig.getModelName(), modelConfig.getBaseUrl(),
+                    modelConfig.isStream(), modelConfig.getReasoningEffort(), modelConfig.getResponsesTimeoutSeconds());
+        }
         if ("openai".equals(provider)) {
             OpenAIChatModel.Builder builder = OpenAIChatModel.builder()
                     .apiKey(modelConfig.getApiKey())
@@ -153,6 +175,9 @@ public class DataRoomAgentConfiguration {
                 builder.baseUrl(modelConfig.getBaseUrl());
             }
             return builder.build();
+        }
+        if (!"dashscope".equals(provider)) {
+            throw new IllegalArgumentException("Unsupported model provider; use responses, openai or dashscope");
         }
         DashScopeChatModel.Builder builder = DashScopeChatModel.builder()
                 .apiKey(modelConfig.getApiKey())
