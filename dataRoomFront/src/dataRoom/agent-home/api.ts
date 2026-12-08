@@ -58,6 +58,10 @@ export const agentTaskApi = {
   delete(threadId: string) {
     return request.post<boolean>(`/dataRoom/agent/task/delete/${threadId}`)
   },
+
+  stop(data: { threadId: string; runId: string }) {
+    return request.post<boolean>('/dataRoom/agent/task/stop', data)
+  },
 }
 
 export const modelSourceApi = {

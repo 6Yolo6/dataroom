@@ -10,7 +10,6 @@ import io.agentscope.core.model.*;
 import io.agentscope.core.model.transport.HttpRequest;
 import io.agentscope.core.model.transport.HttpResponse;
 import io.agentscope.core.model.transport.HttpTransport;
-import io.agentscope.core.model.transport.HttpTransportFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Schedulers;
 
@@ -27,7 +26,7 @@ public final class ResponsesModel extends ChatModelBase {
 
     public ResponsesModel(String apiKey, String modelName, String baseUrl, boolean stream,
                           String reasoningEffort, int timeoutSeconds) {
-        this(apiKey, modelName, baseUrl, stream, reasoningEffort, timeoutSeconds, HttpTransportFactory.getDefault());
+        this(apiKey, modelName, baseUrl, stream, reasoningEffort, timeoutSeconds, ResponsesTransports.forTimeout(timeoutSeconds));
     }
 
     ResponsesModel(String apiKey, String modelName, String baseUrl, boolean stream,
@@ -47,7 +46,8 @@ public final class ResponsesModel extends ChatModelBase {
         return Flux.defer(() -> {
             GenerateOptions effective = GenerateOptions.mergeOptions(options, defaults);
             Map<String, Object> body = request(messages, tools, effective);
-            ResponsesDiagnostics diagnostics = new ResponsesDiagnostics(effective.getApiKey());
+            ResponsesDiagnostics diagnostics = new ResponsesDiagnostics(effective.getApiKey(),
+                    Boolean.TRUE.equals(effective.getStream()), Math.toIntExact(timeout.toSeconds()));
             diagnostics.started(effective.getModelName(), messages.size(), tools == null ? 0 : tools.size());
             HttpRequest wire = HttpRequest.builder().url(endpoint(effective.getBaseUrl()).toString()).method("POST")
                     .header("Content-Type", "application/json")
@@ -56,7 +56,7 @@ public final class ResponsesModel extends ChatModelBase {
                     .header("X-Client-Request-Id", diagnostics.traceId).body(stringify(body)).build();
             ResponseState state = new ResponseState(diagnostics);
             if (Boolean.TRUE.equals(effective.getStream())) {
-                return transport.stream(wire).timeout(timeout)
+                return transport.stream(wire).doOnNext(ignored -> diagnostics.receivedEvent()).timeout(timeout)
                         .map(state::accept).takeUntil(ignored -> state.completed)
                         .concatMapIterable(chunks -> chunks)
                         .concatWith(Flux.defer(() -> state.completed ? Flux.empty() : Flux.error(failure("Responses stream ended before response.completed"))))

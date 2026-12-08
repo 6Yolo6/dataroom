@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ScrollbarInstance } from 'element-plus'
 import { Top, CircleCloseFilled, Plus } from '@element-plus/icons-vue'
 import userAvatar from '@/dataRoom/assets/xc.png'
@@ -9,6 +9,9 @@ import MessageItem from './MessageItem.vue'
 const props = defineProps<{
   messages: ChatMessage[]
   running: boolean
+  draftText: string
+  disabled?: boolean
+  statusLabel?: string
   /** 后端配置的大模型名称，展示在输入框底部 */
   modelName?: string
   sources?: ModelSource[]
@@ -20,9 +23,13 @@ const emit = defineEmits<{
   (e: 'send', text: string): void
   (e: 'abort'): void
   (e: 'source-change', id: string): void
+  (e: 'update:draftText', text: string): void
 }>()
 
-const inputText = ref('')
+const inputText = computed({
+  get: () => props.draftText,
+  set: text => emit('update:draftText', text),
+})
 const listRef = ref<ScrollbarInstance>()
 const textareaRef = ref<HTMLTextAreaElement>()
 
@@ -92,16 +99,15 @@ watch(
   () => scrollToBottom(),
   { deep: true },
 )
+watch(() => props.draftText, syncTextareaHeight)
 
 const handleSend = () => {
   const text = inputText.value.trim()
-  if (!text || props.running) {
+  if (!text || props.running || props.disabled) {
     return
   }
-  inputText.value = ''
-  // 清空后重置编辑区为单行高度
-  syncTextareaHeight()
   emit('send', text)
+  syncTextareaHeight()
 }
 
 const handleKeydown = (event: Event | KeyboardEvent) => {
@@ -150,7 +156,7 @@ const shouldShowAgentHeader = (index: number): boolean => {
               <span>DataRoom</span>
             </div>
           </template>
-          <div v-if="running" class="chat-panel__running">正在执行…</div>
+          <div v-if="running || statusLabel" class="chat-panel__running" role="status">{{ statusLabel || '正在执行…' }}</div>
         </div>
       </el-scrollbar>
     </div>
@@ -189,7 +195,7 @@ const shouldShowAgentHeader = (index: number): boolean => {
             <button v-if="running" type="button" class="chat-panel__icon-button chat-panel__stop" title="停止" aria-label="停止" @click="emit('abort')">
               <el-icon><CircleCloseFilled /></el-icon>
             </button>
-            <button v-else type="button" class="chat-panel__icon-button chat-panel__send" :disabled="!inputText.trim()" title="发送" aria-label="发送" @click="handleSend">
+            <button v-else type="button" class="chat-panel__icon-button chat-panel__send" :disabled="disabled || !inputText.trim()" title="发送" aria-label="发送" @click="handleSend">
               <el-icon><Top /></el-icon>
             </button>
           </div>

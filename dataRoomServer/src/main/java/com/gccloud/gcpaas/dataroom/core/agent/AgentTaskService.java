@@ -9,6 +9,7 @@ import com.gccloud.gcpaas.dataroom.core.mapper.AgentTaskMapper;
 import com.gccloud.gcpaas.dataroom.core.shiro.LoginUser;
 import com.gccloud.gcpaas.dataroom.core.util.LoginUserUtils;
 import org.apache.commons.lang3.StringUtils;
+import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -18,6 +19,8 @@ import java.util.List;
  */
 @Service
 public class AgentTaskService extends ServiceImpl<AgentTaskMapper, AgentTaskEntity> {
+    @Resource private AgentRunCancellationService runCancellation;
+    @Resource private InternalMcpTokenService internalMcpTokenService;
 
     /**
      * 当前用户的任务列表，按更新时间倒序。不返回对话记录正文。
@@ -92,8 +95,17 @@ public class AgentTaskService extends ServiceImpl<AgentTaskMapper, AgentTaskEnti
      * 删除（逻辑删除）
      */
     public void deleteByThreadId(String threadId) {
+        var caller = internalMcpTokenService.captureCaller(LoginUserUtils.getCurrentUser());
         AgentTaskEntity owned = getOwnedByThreadId(threadId);
-        removeById(owned.getId());
+        runCancellation.cancelBeforeDelete(caller.userId(), owned.getThreadId(), () -> {
+            if (!removeById(owned.getId())) throw new DataRoomException("删除任务失败，请刷新后重试", 409);
+        });
+    }
+
+    public void stopRun(String threadId, String runId) {
+        var caller = internalMcpTokenService.captureCaller(LoginUserUtils.getCurrentUser());
+        AgentTaskEntity owned = getOwnedByThreadId(threadId);
+        runCancellation.stop(caller.userId(), owned.getThreadId(), runId);
     }
 
     private String currentAccount() {

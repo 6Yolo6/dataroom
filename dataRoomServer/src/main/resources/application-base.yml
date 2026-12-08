@@ -133,6 +133,8 @@ agentscope:
     cors-enabled: false
     # 单次运行需覆盖完整大屏构建（慢模型下实测约 15-20 分钟），过短会导致 SSE 提前中断
     run-timeout: 30m
+    # starter 的该配置以毫秒计，与单次运行上限一致，避免默认 10 分钟先关闭 SSE
+    sse-timeout: 1800000
     emit-state-events: true
     emit-tool-call-args: true
     emit-token-usage: true

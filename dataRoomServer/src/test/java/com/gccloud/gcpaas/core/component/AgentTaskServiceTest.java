@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gccloud.gcpaas.dataroom.core.agent.AgentTaskService;
+import com.gccloud.gcpaas.dataroom.core.agent.AgentRunCancellationService;
+import com.gccloud.gcpaas.dataroom.core.agent.InternalMcpTokenService;
 import com.gccloud.gcpaas.dataroom.core.entity.AgentTaskEntity;
 import com.gccloud.gcpaas.dataroom.core.exception.DataRoomException;
 import com.gccloud.gcpaas.dataroom.core.mapper.AgentTaskMapper;
@@ -27,8 +29,8 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
 class AgentTaskServiceTest {
 
@@ -40,6 +42,8 @@ class AgentTaskServiceTest {
     private SqlSession session;
     private AgentTaskService service;
     private Subject subject;
+    private AgentRunCancellationService cancellations;
+    private InternalMcpTokenService tokens;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -63,7 +67,13 @@ class AgentTaskServiceTest {
         service = new AgentTaskService();
         ReflectionTestUtils.setField(service, "baseMapper", session.getMapper(AgentTaskMapper.class));
         LoginUser principal = new LoginUser();
+        principal.setId("alice-id");
         principal.setAccount("alice");
+        cancellations = mock(AgentRunCancellationService.class);
+        tokens = mock(InternalMcpTokenService.class);
+        when(tokens.captureCaller(principal)).thenReturn(new InternalMcpTokenService.CallerIdentity("alice-id", "alice", "tenant-a"));
+        ReflectionTestUtils.setField(service, "runCancellation", cancellations);
+        ReflectionTestUtils.setField(service, "internalMcpTokenService", tokens);
         subject = mock(Subject.class);
         when(subject.getPrincipal()).thenReturn(principal);
         ThreadContext.bind(subject);
@@ -154,6 +164,38 @@ class AgentTaskServiceTest {
             assertThrows(DataRoomException.class, () -> service.saveTranscript(dto));
         }
         assertNull(service.getOwnedByThreadId("thread-1").getTranscript());
+    }
+
+    @Test
+    void stopsOnlyOwnedTasksUsingTheCapturedTrustedUserId() {
+        service.stopRun("thread-1", "run-a");
+        verify(cancellations).stop("alice-id", "thread-1", "run-a");
+        assertThrows(DataRoomException.class, () -> service.stopRun("thread-2", "run-b"));
+        assertThrows(DataRoomException.class, () -> service.stopRun("missing", "run-b"));
+        verifyNoMoreInteractions(cancellations);
+    }
+
+    @Test
+    void rejectedVisitorOrMissingIdentityCannotReachCancellation() {
+        doThrow(new DataRoomException("denied", 403)).when(tokens).captureCaller(any());
+        assertThrows(DataRoomException.class, () -> service.stopRun("thread-1", "run-a"));
+        verifyNoInteractions(cancellations);
+    }
+
+    @Test
+    void deletionInvokesCancellationBeforeItsDatabaseMutationAndRejectsOtherOwners() {
+        doAnswer(invocation -> {
+            assertEquals("alice-id", invocation.getArgument(0));
+            assertEquals("thread-1", invocation.getArgument(1));
+            assertEquals("owned", service.getOwnedByThreadId("thread-1").getId());
+            invocation.getArgument(2, Runnable.class).run();
+            return null;
+        }).when(cancellations).cancelBeforeDelete(anyString(), anyString(), any());
+        assertThrows(DataRoomException.class, () -> service.deleteByThreadId("thread-2"));
+        verifyNoInteractions(cancellations);
+        service.deleteByThreadId("thread-1");
+        assertThrows(DataRoomException.class, () -> service.getOwnedByThreadId("thread-1"));
+        verify(cancellations).cancelBeforeDelete(eq("alice-id"), eq("thread-1"), any());
     }
 
     @Test

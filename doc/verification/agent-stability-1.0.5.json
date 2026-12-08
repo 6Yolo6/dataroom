@@ -1,0 +1,107 @@
+{
+  "version": "1.0.5",
+  "date": "2026-12-08",
+  "environment": "local lab with local synthetic model sources",
+  "backend": {
+    "result": "PASS",
+    "tests": 617,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "frontend": {
+    "typecheck": "PASS",
+    "eslint": "PASS",
+    "productionBuild": "PASS",
+    "workspaceContracts": 20,
+    "sseContracts": 9,
+    "stopContracts": 4,
+    "contractTests": 33
+  },
+  "browser": {
+    "result": "PASS",
+    "checks": 9,
+    "cases": [
+      "running-task-allows-new-task-with-clean-conversation",
+      "two-model-sources-run-concurrently-with-distinct-threads",
+      "switching-running-tasks-isolates-messages-model-and-drafts",
+      "stop-current-task-leaves-other-task-running",
+      "background-task-stream-resumes-in-correct-conversation",
+      "deleting-running-task-does-not-recreate-history",
+      "refresh-retains-A-model-source-and-only-A-transcript",
+      "refresh-retains-stopped-B-model-source-and-only-B-transcript",
+      "no-browser-errors-and-no-nonmock-model-requests"
+    ],
+    "runtimeErrors": 0,
+    "screenshot": "doc/image/custom/agent-multitask.png"
+  },
+  "timeouts": {
+    "result": "PASS",
+    "checks": 4,
+    "cases": [
+      "idle-timeout-enforced",
+      "continuous-succeeds",
+      "slow-first-succeeds",
+      "slow-gap-succeeds"
+    ],
+    "defaultSourceTimeoutSeconds": 300,
+    "previousDefaultSourceTimeoutSeconds": 12
+  },
+  "cancellation": {
+    "result": "PASS",
+    "checks": 2,
+    "cases": [
+      "other-user-cannot-stop-owned-run",
+      "late-stop-for-old-run-does-not-stop-new-run"
+    ],
+    "silentUpstreamDisconnectVerifiedBeforeMockRelease": true,
+    "oldRunCannotCancelNewRun": true,
+    "upstreamDisconnectDeadlineMs": 3000,
+    "observations": [
+      {
+        "task": "B",
+        "observationMs": 219,
+        "disconnected": true,
+        "active": false,
+        "completed": false,
+        "detection": "peer_eof_during_silence"
+      },
+      {
+        "task": "C",
+        "observationMs": 417,
+        "disconnected": true,
+        "active": false,
+        "completed": false,
+        "detection": "peer_eof_during_silence"
+      }
+    ]
+  },
+  "agentIdentity": {
+    "result": "PASS",
+    "checks": 7,
+    "cases": [
+      "developer-B-direct-baseline-403",
+      "developer-B-MCP-denied",
+      "admin-cannot-reuse-developer-thread",
+      "admin-B-MCP-success",
+      "developer-A-MCP-success",
+      "viewer-forged-user-main-entry",
+      "viewer-forged-user-path-entry"
+    ]
+  },
+  "deployment": {
+    "status": "RUNNING",
+    "port": 18111,
+    "jarSha256": "d450fcaceb1400c3acbfc34910dbd8e38230022bb3e23ecea349d4a5f4c5517e",
+    "screenshotSha256": "78f446ac4ad2d4895fb969b5cb0229cd71b3cbb773bb4245fa36a9c8a04dd607"
+  },
+  "temporaryResourcesCleaned": true,
+  "paidExternalApiCalls": 0,
+  "limitations": [
+    "Refreshing, closing the browser or restarting the service does not resume unfinished runs.",
+    "Forced browser departure cannot guarantee cancellation or transcript persistence.",
+    "Concurrent writes to the same dashboard have no collaboration lock or automatic merge.",
+    "Cancelling a run closes its subscription; committed tools and previously scheduled background work are not rolled back.",
+    "Only local synthetic model sources were used; actual third-party gateway behavior requires separate verification."
+  ]
+}

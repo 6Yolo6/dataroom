@@ -78,7 +78,7 @@ onMounted(load)
       <el-table-column label="协议 / API 地址" min-width="250" show-overflow-tooltip>
         <template #default="{ row }"><el-tag size="small" type="info">{{ row.provider === 'openai' ? 'Chat Completions' : row.provider === 'responses' ? 'Responses' : 'DashScope' }}</el-tag><div class="model-sources__muted">{{ row.baseUrl }}</div></template>
       </el-table-column>
-      <el-table-column label="状态" width="130"><template #default="{ row }"><el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '已启用' : '已停用' }}</el-tag><div class="model-sources__muted">Key {{ row.apiKeyConfigured ? '已配置' : '未配置' }}</div></template></el-table-column>
+      <el-table-column label="状态" width="155"><template #default="{ row }"><el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '已启用' : '已停用' }}</el-tag><div class="model-sources__muted">Key {{ row.apiKeyConfigured ? '已配置' : '未配置' }}</div><div v-if="row.provider === 'responses'" class="model-sources__muted">{{ row.stream ? '事件空闲' : '响应等待' }} {{ row.responsesTimeoutSeconds }} 秒</div></template></el-table-column>
       <el-table-column v-if="data.canManage" label="操作" width="215" fixed="right"><template #default="{ row }">
         <el-button link type="primary" @click="openEditor(row as ModelSource)">编辑</el-button>
         <el-button link type="primary" :disabled="!row.enabled || row.id === data.defaultSourceId" @click="makeDefault(row as ModelSource)">设为默认</el-button>
@@ -98,7 +98,10 @@ onMounted(load)
         <el-collapse v-model="advanced"><el-collapse-item title="高级设置" name="options">
           <el-form-item label="流式输出"><el-switch v-model="form.stream" /></el-form-item>
           <el-form-item v-if="form.provider === 'responses'" label="推理强度"><el-select v-model="form.reasoningEffort"><el-option value="" label="使用服务默认值" /><el-option v-for="value in ['none','minimal','low','medium','high','xhigh']" :key="value" :value="value" :label="value" /></el-select></el-form-item>
-          <el-form-item v-if="form.provider === 'responses'" label="首包 / 空闲超时（秒）"><el-input-number v-model="form.responsesTimeoutSeconds" :min="1" :max="1800" /></el-form-item>
+          <el-form-item v-if="form.provider === 'responses'" :label="form.stream ? '首个数据事件 / 事件间空闲超时（秒）' : '完整响应等待超时（秒）'">
+            <el-input-number v-model="form.responsesTimeoutSeconds" :min="1" :max="1800" />
+            <div class="model-sources__hint">{{ form.stream ? '默认 300 秒；从发起请求到首个 SSE 数据事件、以及相邻数据事件之间分别计时，持续输出会重新计时。' : '默认 300 秒；非流式请求需在此时间内返回完整响应。' }} 修改后请新建任务，已有任务保留创建时的配置。</div>
+          </el-form-item>
           <el-form-item v-if="form.provider === 'dashscope'" label="思考模式"><el-switch v-model="form.enableThinking" /></el-form-item>
           <el-form-item label="最大工具轮数"><el-input-number v-model="form.maxIters" :min="1" :max="60" /></el-form-item>
         </el-collapse-item></el-collapse>

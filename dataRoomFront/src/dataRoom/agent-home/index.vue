@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Expand, Fold } from '@element-plus/icons-vue'
 import { v4 as uuidv4 } from 'uuid'
@@ -8,325 +8,132 @@ import TaskSidebar from './components/TaskSidebar.vue'
 import ChatPanel from './components/ChatPanel.vue'
 import { AgentChatClient, extractPageResult } from './chat/AgentChatClient'
 import { agentTaskApi, modelSourceApi } from './api'
+import { AgentWorkspace, createWorkspaceState, type TaskPhase } from './workspace/AgentWorkspace'
 import ModelSourceSettings from '../agent-models/index.vue'
 import { pageApi } from '@/dataRoom/page/api'
-import type { AgentTask, ChatMessage, PageResult, ModelSourceList } from './types'
+import type { AgentTask, ModelSourceList, PageResult } from './types'
 
 const router = useRouter()
-
-const tasks = ref<AgentTask[]>([])
-const sidebarLoading = ref(false)
+const state = reactive(createWorkspaceState())
 const sidebarCollapsed = ref(false)
-const currentThreadId = ref('')
-const messages = ref<ChatMessage[]>([])
-const running = ref(false)
-const sourceList = ref<ModelSourceList>({ defaultSourceId: '', sources: [], canManage: false })
-const selectedSourceId = ref('')
-const taskModelLabel = ref('')
 const settingsOpen = ref(false)
-const selectedSource = computed(() => sourceList.value.sources.find(s => s.id === selectedSourceId.value))
-const modelName = computed(() => taskModelLabel.value || (selectedSource.value ? selectedSource.value.name : '未配置模型源'))
+const sourceList = ref<ModelSourceList>({ defaultSourceId: '', sources: [], canManage: false })
+const workspace = new AgentWorkspace(state, {
+  api: agentTaskApi,
+  newId: uuidv4,
+  createClient: (threadId, sourceId) => new AgentChatClient(threadId, sourceId),
+  extractPageResult,
+  fillPageMeta: async (result: PageResult) => {
+    if (result.pageName && result.pageType) return
+    try {
+      const detail = await pageApi.detail(result.pageCode)
+      result.pageName ||= detail.name
+      result.pageType ||= detail.pageType
+    } catch (error) { console.error('查询页面详情失败:', error) }
+  },
+  reportError: message => ElMessage.error(message),
+})
+const currentSession = computed(() => state.sessions[state.activeThreadId])
+const messages = computed(() => currentSession.value?.messages || [])
+const currentTaskTitle = computed(() => currentSession.value?.task.title || '新任务')
+const selectedSourceId = computed({
+  get: () => currentSession.value?.sourceId || (state.activeThreadId ? '' : state.draftSourceId),
+  set: (id: string) => { if (!state.activeThreadId) state.draftSourceId = id },
+})
+const draftText = computed({
+  get: () => currentSession.value?.draft || (state.activeThreadId ? '' : state.draft),
+  set: (value: string) => {
+    if (currentSession.value) currentSession.value.draft = value
+    else if (!state.activeThreadId) state.draft = value
+  },
+})
+const selectedSource = computed(() => sourceList.value.sources.find(source => source.id === selectedSourceId.value))
+const modelName = computed(() => currentSession.value?.modelLabel || selectedSource.value?.name || '未配置模型源')
+const running = computed(() => !!currentSession.value && !['idle', 'loading'].includes(currentSession.value.phase))
+const taskStates = computed(() => Object.fromEntries(Object.entries(state.sessions).map(([id, session]) =>
+  [id, { phase: session.phase, storageError: session.storageError, stopError: session.stopError }])))
+const statusLabels: Record<TaskPhase, string> = {
+  idle: '', loading: '正在加载任务…', creating: '正在保存任务…', running: '正在执行…',
+  stopping: '正在停止当前任务…', saving: '正在保存对话…', deleting: '正在删除任务…',
+}
+const statusLabel = computed(() => statusLabels[currentSession.value?.phase || 'idle'])
 const loadModelSources = async () => {
   try {
     sourceList.value = await modelSourceApi.list()
-    if (!currentThreadId.value && !sourceList.value.sources.some(s => s.id === selectedSourceId.value && s.enabled)) {
-      selectedSourceId.value = sourceList.value.defaultSourceId
+    if (!sourceList.value.sources.some(source => source.id === state.draftSourceId && source.enabled && source.apiKeyConfigured)) {
+      state.draftSourceId = sourceList.value.defaultSourceId
     }
   } catch { /* request interceptor displays errors */ }
 }
-
-/**
- * 头部任务标题：优先匹配任务列表；新建任务首轮运行中尚未建档时，取首条用户消息前 30 字符（与建档标题规则一致）
- */
-const currentTaskTitle = computed(() => {
-  const task = tasks.value.find((item) => item.threadId === currentThreadId.value)
-  if (task) {
-    return task.title
-  }
-  const firstUserMessage = messages.value.find((message) => message.role === 'user')
-  return firstUserMessage ? firstUserMessage.content.slice(0, 30) : '新任务'
-})
-
-let chatClient: AgentChatClient | null = null
-/** 本次运行各工具调用的入参（toolCallId -> args） */
-let pendingToolArgs = new Map<string, { toolName: string; args: Record<string, unknown> }>()
-
-const loadTasks = async () => {
-  sidebarLoading.value = true
-  try {
-    tasks.value = await agentTaskApi.list()
-  } catch (error) {
-    console.error('加载任务列表失败:', error)
-  } finally {
-    sidebarLoading.value = false
-  }
-}
-
 onMounted(() => {
-  loadTasks()
-  loadModelSources()
+  void workspace.loadTasks()
+  void loadModelSources()
+  window.addEventListener('beforeunload', handleBeforeUnload)
+})
+const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+  if (!workspace.hasPendingRuns()) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+onBeforeRouteLeave(async () => {
+  try { await workspace.stopAll(); return true }
+  catch (error) { ElMessage.error(error instanceof Error ? error.message : '请先停止执行中的任务'); return false }
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', handleBeforeUnload)
+  void workspace.dispose().catch(error => ElMessage.error(error instanceof Error ? error.message : '任务停止失败'))
 })
 
-const handleNewTask = () => {
-  if (running.value) {
-    ElMessage.warning('当前任务正在执行，请先停止')
-    return
-  }
-  currentThreadId.value = ''
-  messages.value = []
-  taskModelLabel.value = ''
-  if (!selectedSource.value?.enabled) selectedSourceId.value = sourceList.value.defaultSourceId
-}
-
-const handleSelectTask = async (task: AgentTask) => {
-  if (running.value) {
-    ElMessage.warning('当前任务正在执行，请先停止')
-    return
-  }
-  try {
-    const detail = await agentTaskApi.detail(task.threadId)
-    currentThreadId.value = detail.threadId
-    messages.value = parseTranscript(detail.transcript)
-    const sourceMessage = messages.value.find(message => message.role === 'user' && message.modelSourceId)
-    selectedSourceId.value = sourceMessage?.modelSourceId || ''
-    taskModelLabel.value = sourceMessage?.modelLabel || '旧任务（未记录模型源）'
-
-  } catch (error) {
-    console.error('加载任务详情失败:', error)
-  }
-}
-
+const handleNewTask = () => workspace.newTask()
+const handleSelectTask = (task: AgentTask) => workspace.selectTask(task)
+const isMessageBoxCancel = (error: unknown) => error === 'cancel' || error === 'close'
 const handleRenameTask = async (task: AgentTask) => {
   try {
     const { value } = await ElMessageBox.prompt('请输入任务名称', '重命名任务', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      inputValue: task.title,
-      inputPattern: /\S+/,
-      inputErrorMessage: '名称不能为空',
+      confirmButtonText: '确定', cancelButtonText: '取消', inputValue: task.title,
+      inputPattern: /\S+/, inputErrorMessage: '名称不能为空',
     })
-    await agentTaskApi.rename(task.threadId, value)
+    await workspace.renameTask(task, value)
     ElMessage.success('已重命名')
-    await loadTasks()
   } catch (error) {
-    if (!isMessageBoxCancel(error)) {
-      console.error('重命名失败:', error)
-    }
+    if (!isMessageBoxCancel(error)) console.error('重命名失败:', error)
   }
 }
-
 const handleDeleteTask = async (task: AgentTask) => {
   try {
-    await ElMessageBox.confirm(`确定删除任务「${task.title}」吗？对话记录将一并删除。`, '删除任务', {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
+    await ElMessageBox.confirm(`确定删除任务「${task.title}」吗？正在执行的该任务会停止，对话记录将一并删除。`, '删除任务', {
+      confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning',
     })
-    await agentTaskApi.delete(task.threadId)
+    await workspace.deleteTask(task)
     ElMessage.success('已删除')
-    if (currentThreadId.value === task.threadId) {
-      handleNewTask()
-    }
-    await loadTasks()
   } catch (error) {
-    if (!isMessageBoxCancel(error)) {
-      console.error('删除失败:', error)
-    }
+    if (!isMessageBoxCancel(error)) console.error('删除失败:', error)
   }
 }
-
-const handleOpenConsole = () => {
-  // 新窗口打开设计器，保留当前 Agent 会话页（Hash 路由下 router.resolve 会生成完整 # 路径）
-  const { href } = router.resolve('/dataRoom/page/index')
-  window.open(href, '_blank')
-}
-
-const handleOpenDataset = () => {
-  // 新窗口打开数据集管理页，保留当前 Agent 会话页
-  const { href } = router.resolve('/dataRoom/dataset/index')
-  window.open(href, '_blank')
-}
-
-const isMessageBoxCancel = (error: unknown) => error === 'cancel' || error === 'close'
-
-const parseTranscript = (transcript?: string): ChatMessage[] => {
-  if (!transcript) {
-    return []
-  }
-  try {
-    const parsed = JSON.parse(transcript)
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-const handleSend = async (text: string) => {
-  if (!selectedSourceId.value || !selectedSource.value?.enabled) {
-    ElMessage.warning(currentThreadId.value ? '该任务的模型源未记录、已停用或已删除，请新建任务并选择可用模型源' : '请先添加并选择一个模型源')
-    if (!currentThreadId.value && sourceList.value.canManage) settingsOpen.value = true
+const handleOpenConsole = () => window.open(router.resolve('/dataRoom/page/index').href, '_blank', 'noopener,noreferrer')
+const handleOpenDataset = () => window.open(router.resolve('/dataRoom/dataset/index').href, '_blank', 'noopener,noreferrer')
+const handleSend = (text: string) => {
+  if (!selectedSource.value?.enabled || !selectedSource.value.apiKeyConfigured) {
+    ElMessage.warning(state.activeThreadId ? '该任务的模型源未记录、已停用或已删除，请新建任务并选择可用模型源' : '请先添加并选择一个模型源')
+    if (!state.activeThreadId && sourceList.value.canManage) settingsOpen.value = true
     return
   }
-  const isNewTask = !currentThreadId.value
-  if (isNewTask) {
-    currentThreadId.value = uuidv4()
-  }
-  const threadId = currentThreadId.value
-  taskModelLabel.value ||= modelName.value
-  messages.value.push({ id: uuidv4(), role: 'user', content: text, modelSourceId: selectedSourceId.value, modelLabel: taskModelLabel.value })
-  // 立即创建回复占位消息：Agent 名称头部与执行状态即时可见，不等首个文本增量
-  messages.value.push({ id: uuidv4(), role: 'assistant', content: '' })
-  const placeholderIndex = messages.value.length - 1
-  let placeholderUsed = false
-  running.value = true
-  pendingToolArgs = new Map()
-
-  /** AG-UI messageId -> 消息下标：一次运行可能产生多条 assistant 消息（推理-工具-再推理），必须按 messageId 分流 */
-  const assistantIndexes = new Map<string, number>()
-  /** toolCallId -> 消息在 messages 中的下标（通过响应式代理更新，保证流式渲染） */
-  const toolMessageIndexes = new Map<string, number>()
-  /** 进行中的页面元信息补全请求，持久化前需等待完成 */
-  const pendingFills: Promise<void>[] = []
-
-  /** 按 messageId 定位 assistant 消息：首个文本/思考增量复用占位消息，其余新建，返回其下标 */
-  const ensureAssistantIndex = (messageId: string): number => {
-    let index = assistantIndexes.get(messageId)
-    if (index === undefined) {
-      if (!placeholderUsed) {
-        index = placeholderIndex
-        placeholderUsed = true
-      } else {
-        messages.value.push({ id: uuidv4(), role: 'assistant', content: '' })
-        index = messages.value.length - 1
-      }
-      assistantIndexes.set(messageId, index)
-    }
-    return index
-  }
-
-  chatClient = new AgentChatClient(threadId, selectedSourceId.value)
-  try {
-    await chatClient.run(text, {
-      onTextDelta: (messageId, delta) => {
-        messages.value[ensureAssistantIndex(messageId)]!.content += delta
-      },
-      onReasoningDelta: (messageId, delta) => {
-        const current = messages.value[ensureAssistantIndex(messageId)]!
-        current.reasoning = (current.reasoning || '') + delta
-      },
-      onToolCallStart: (toolCallId, toolName) => {
-        messages.value.push({
-          id: uuidv4(),
-          role: 'tool',
-          content: '',
-          toolName,
-          toolStatus: 'running',
-        })
-        toolMessageIndexes.set(toolCallId, messages.value.length - 1)
-      },
-      onToolCallEnd: (toolCallId, toolName, args) => {
-        pendingToolArgs.set(toolCallId, { toolName, args })
-      },
-      onToolCallResult: (toolCallId, content) => {
-        const messageIndex = toolMessageIndexes.get(toolCallId)
-        if (messageIndex === undefined) {
-          return
-        }
-        const toolMessage = messages.value[messageIndex]
-        if (!toolMessage) {
-          return
-        }
-        toolMessage.toolStatus = 'success'
-        const pending = pendingToolArgs.get(toolCallId)
-        if (!pending) {
-          return
-        }
-        const pageResult = extractPageResult(pending.toolName, pending.args, content)
-        if (!pageResult) {
-          return
-        }
-        // 先补全页面名称/类型再挂载卡片，避免异步回写丢失响应式
-        pendingFills.push(
-          fillPageMeta(pageResult).then(() => {
-            toolMessage.pageResult = pageResult
-          }),
-        )
-      },
-      onError: (message) => {
-        // 错误文本复用占位消息（本回合尚无文本输出时），保持回合内容聚合
-        const index = ensureAssistantIndex('run-error')
-        const current = messages.value[index]!
-        current.content = current.content
-          ? `${current.content}\n执行出错：${message}`
-          : `执行出错：${message}`
-      },
-    })
-  } catch (error) {
-    // 用户主动停止或网络异常
-    const message = error instanceof Error ? error.message : String(error)
-    if (!message.toLowerCase().includes('abort')) {
-      const index = ensureAssistantIndex('run-failed')
-      messages.value[index]!.content = `请求失败：${message}`
-    }
-  } finally {
-    running.value = false
-    for (const index of toolMessageIndexes.values()) {
-      const toolMessage = messages.value[index]
-      if (toolMessage && toolMessage.toolStatus === 'running') {
-        toolMessage.toolStatus = 'error'
-      }
-    }
-    await Promise.allSettled(pendingFills)
-    await persistTask(threadId, text, isNewTask)
-    await loadTasks()
-  }
+  void workspace.send(text, selectedSourceId.value, modelName.value)
 }
-
-const handleAbort = () => {
-  chatClient?.abort()
-}
-
-/**
- * 补全结果卡片的页面名称与类型（updatePageConfig 入参只有 pageCode）
- */
-const fillPageMeta = async (pageResult: PageResult) => {
-  if (pageResult.pageName && pageResult.pageType) {
-    return
-  }
-  try {
-    const detail = await pageApi.detail(pageResult.pageCode)
-    pageResult.pageName = pageResult.pageName || detail.name
-    pageResult.pageType = pageResult.pageType || detail.pageType
-  } catch (error) {
-    console.error('查询页面详情失败:', error)
-  }
-}
-
-/**
- * 持久化任务：新建任务先建档，再保存对话记录（包含工具结果卡片）
- */
-const persistTask = async (threadId: string, firstText: string, isNewTask: boolean) => {
-  try {
-    if (isNewTask) {
-      await agentTaskApi.create({ threadId, title: firstText.slice(0, 30) })
-    }
-    await agentTaskApi.save({
-      threadId,
-      transcript: JSON.stringify(messages.value),
-    })
-  } catch (error) {
-    console.error('保存任务失败:', error)
-  }
-}
+const handleAbort = () => { void workspace.abort().catch(() => { /* The task's stop error remains visible. */ }) }
 </script>
 
 <template>
   <div class="agent-home">
     <div class="agent-home__sidebar" :class="{ 'agent-home__sidebar--collapsed': sidebarCollapsed }">
       <TaskSidebar
-        :tasks="tasks"
-        :current-thread-id="currentThreadId"
-        :loading="sidebarLoading"
+        :tasks="state.tasks"
+        :current-thread-id="state.activeThreadId"
+        :loading="state.listLoading"
+        :task-states="taskStates"
+        :error="state.listError"
+        :before-logout="() => workspace.stopAll()"
+        @retry="workspace.loadTasks()"
         @new-task="handleNewTask"
         @select="handleSelectTask"
         @rename="handleRenameTask"
@@ -348,7 +155,16 @@ const persistTask = async (threadId: string, firstText: string, isNewTask: boole
         <span class="agent-home__title" :title="currentTaskTitle">{{ currentTaskTitle }}</span>
         <el-button v-if="sourceList.canManage" class="agent-home__model-settings" text :disabled="running" @click="settingsOpen = true">模型配置</el-button>
       </header>
-      <ChatPanel :messages="messages" :running="running" :model-name="modelName" :sources="sourceList.sources" :source-id="selectedSourceId" :source-locked="!!currentThreadId" @source-change="selectedSourceId = $event" @send="handleSend" @abort="handleAbort" />
+      <el-alert v-if="currentSession?.loadError" class="agent-home__notice" type="error" :closable="false" :title="currentSession.loadError">
+        <el-button text type="primary" @click="workspace.selectTask(currentSession.task)">重新加载</el-button>
+      </el-alert>
+      <el-alert v-if="currentSession?.storageError" class="agent-home__notice" type="error" :closable="false" :title="currentSession.storageError">
+        <el-button text type="primary" :disabled="running" @click="workspace.retrySave(state.activeThreadId)">重试保存</el-button>
+      </el-alert>
+      <el-alert v-if="currentSession?.stopError" class="agent-home__notice" type="error" :closable="false" :title="currentSession.stopError">
+        <el-button text type="primary" :disabled="currentSession.phase === 'stopping'" @click="handleAbort">重试停止</el-button>
+      </el-alert>
+      <ChatPanel v-model:draft-text="draftText" :messages="messages" :running="running" :disabled="currentSession?.phase === 'loading' || !!currentSession?.loadError || !!currentSession?.stopError" :status-label="statusLabel" :model-name="modelName" :sources="sourceList.sources" :source-id="selectedSourceId" :source-locked="!!state.activeThreadId" @source-change="selectedSourceId = $event" @send="handleSend" @abort="handleAbort" />
       <el-drawer v-model="settingsOpen" title="模型源管理" size="min(1050px, 95vw)" destroy-on-close>
         <ModelSourceSettings @changed="loadModelSources" />
       </el-drawer>
@@ -396,6 +212,8 @@ const persistTask = async (threadId: string, firstText: string, isNewTask: boole
     border-bottom: 1px solid var(--el-border-color-light);
     background: var(--el-bg-color);
   }
+
+  &__notice { flex-shrink: 0; border-radius: 0; }
 
   &__model-settings { margin-left: auto; z-index: 1; }
 

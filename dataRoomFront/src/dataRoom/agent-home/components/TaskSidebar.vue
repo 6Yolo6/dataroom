@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { Coin, Delete, Edit, Setting } from '@element-plus/icons-vue'
 import config from '../../../../package.json'
@@ -9,14 +10,18 @@ import { removeCookie } from '@/dataRoom/utils/cookie'
 import { userApi } from '@/dataRoom/user/api'
 import { getCasConfig, resolveLogoutTarget } from '@/dataRoom/cas'
 import type { AgentTask } from '../types'
+import type { TaskPhase } from '../workspace/AgentWorkspace'
 
 /** 前端版本号：取自 package.json，头部展示时冠以 v 前缀 */
 const appVersion = config.version
 
-defineProps<{
+const props = defineProps<{
   tasks: AgentTask[]
   currentThreadId: string
   loading?: boolean
+  taskStates?: Record<string, { phase: TaskPhase; storageError: string; stopError?: string }>
+  error?: string
+  beforeLogout?: () => Promise<void>
 }>()
 
 const emit = defineEmits<{
@@ -26,7 +31,20 @@ const emit = defineEmits<{
   (e: 'delete', task: AgentTask): void
   (e: 'open-console'): void
   (e: 'open-dataset'): void
+  (e: 'retry'): void
 }>()
+
+const phaseLabels: Record<TaskPhase, string> = {
+  idle: '', loading: '加载中', creating: '建档中', running: '执行中', stopping: '正在停止', saving: '保存中', deleting: '删除中',
+}
+const taskStateLabel = (threadId: string) => {
+  const state = props.taskStates?.[threadId]
+  return state ? (phaseLabels[state.phase] || (state.stopError ? '停止失败' : state.storageError ? '保存失败' : '')) : ''
+}
+const isRunning = (threadId: string) => {
+  const phase = props.taskStates?.[threadId]?.phase
+  return !!phase && !['idle', 'loading', 'deleting'].includes(phase)
+}
 
 const MINUTE = 60 * 1000
 const HOUR = 60 * MINUTE
@@ -59,6 +77,11 @@ const handleUserCommand = async (command: string) => {
   }
 
   if (command === 'logout') {
+    try { await props.beforeLogout?.() }
+    catch (error) {
+      ElMessage.error(error instanceof Error ? error.message : '请先停止执行中的任务')
+      return
+    }
     const logoutTarget = resolveLogoutTarget(getCasConfig())
     try {
       await userApi.logout()
@@ -140,19 +163,30 @@ const formatRelativeTime = (value?: string): string => {
     <div class="task-sidebar__list-title">任务 ({{ tasks.length }})</div>
 
     <div v-loading="loading ?? false" class="task-sidebar__list">
+      <div v-if="error" class="task-sidebar__error" role="alert">
+        {{ error }}
+        <el-button text type="primary" @click="emit('retry')">重新加载</el-button>
+      </div>
       <el-scrollbar height="100%">
         <div class="task-sidebar__list-content">
           <el-empty v-if="!loading && tasks.length === 0" description="暂无任务" :image-size="60" />
           <div
             v-for="task in tasks"
             :key="task.threadId"
+            :data-thread-id="task.threadId"
+            :data-phase="taskStates?.[task.threadId]?.phase || 'idle'"
+            :data-running="isRunning(task.threadId)"
             class="task-item"
             :class="{ 'task-item--active': task.threadId === currentThreadId }"
             :title="task.title"
             @click="emit('select', task)"
+            @keydown.enter="emit('select', task)"
+            role="button"
+            tabindex="0"
           >
             <span class="task-item__name">{{ task.title }}</span>
-            <span class="task-item__time">{{ formatRelativeTime(task.updateDate || task.createDate) }}</span>
+            <span v-if="taskStateLabel(task.threadId)" class="task-item__status" :class="{ 'task-item__status--error': !!taskStates?.[task.threadId]?.storageError || !!taskStates?.[task.threadId]?.stopError }" role="status">{{ taskStateLabel(task.threadId) }}</span>
+            <span v-else class="task-item__time">{{ formatRelativeTime(task.updateDate || task.createDate) }}</span>
             <div class="task-item__ops" @click.stop>
               <el-icon title="重命名" @click="emit('rename', task)"><Edit /></el-icon>
               <el-icon title="删除" @click="emit('delete', task)"><Delete /></el-icon>
@@ -247,6 +281,12 @@ const formatRelativeTime = (value?: string): string => {
 
   &__list-content {
     padding: 0 8px 16px;
+  }
+
+  &__error {
+    padding: 8px 16px;
+    font-size: 12px;
+    color: var(--el-color-danger);
   }
 
   // 底部用户区：固定在侧栏底部，位于任务列表滚动区之外，不随列表滚动
@@ -388,6 +428,14 @@ const formatRelativeTime = (value?: string): string => {
     font-size: 12px;
     color: var(--el-text-color-secondary);
     line-height: 22px;
+  }
+
+  &__status {
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--el-color-primary);
+
+    &--error { color: var(--el-color-danger); }
   }
 
   // hover 时隐藏时间，名称占据整行宽度

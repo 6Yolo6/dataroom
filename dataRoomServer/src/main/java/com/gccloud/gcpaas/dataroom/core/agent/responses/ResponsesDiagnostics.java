@@ -4,7 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.agentscope.core.model.transport.HttpTransportException;
 import lombok.extern.slf4j.Slf4j;
 
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 import static com.gccloud.gcpaas.dataroom.core.agent.responses.ResponsesCodec.*;
 
@@ -13,13 +16,23 @@ import static com.gccloud.gcpaas.dataroom.core.agent.responses.ResponsesCodec.*;
 final class ResponsesDiagnostics {
     final String traceId = "drsp_" + UUID.randomUUID().toString().replace("-", "");
     private final String apiKey;
+    private final boolean streaming;
+    private final int timeoutSeconds;
     private final long started = System.nanoTime();
+    private volatile boolean receivedEvent;
 
-    ResponsesDiagnostics(String apiKey) { this.apiKey = apiKey; }
+    ResponsesDiagnostics(String apiKey, boolean streaming, int timeoutSeconds) {
+        this.apiKey = apiKey;
+        this.streaming = streaming;
+        this.timeoutSeconds = timeoutSeconds;
+    }
 
     void started(String model, int messages, int tools) {
-        log.info("Responses request trace_id={} model={} messages={} tools={}", traceId, field(model), messages, tools);
+        log.info("Responses request trace_id={} model={} messages={} tools={} stream={} timeout_seconds={}",
+                traceId, field(model), messages, tools, streaming, timeoutSeconds);
     }
+
+    void receivedEvent() { receivedEvent = true; }
 
     void completed(JsonNode response) {
         log.info("Responses completed trace_id={} response_id={} elapsed_ms={}", traceId,
@@ -50,13 +63,23 @@ final class ResponsesDiagnostics {
         if (error instanceof ProtocolException) return error;
         // Inspect typed metadata only. getMessage()/toString() may embed credentials and the raw body.
         Throwable current = error;
+        String timeoutCode = null;
         for (int i = 0; current != null && i < 8; i++, current = current.getCause()) {
             if (current instanceof HttpTransportException http && http.getStatusCode() != null)
                 return http(http.getStatusCode(), http.getResponseBody(), "");
+            if (current instanceof TimeoutException || current instanceof HttpTimeoutException || current instanceof SocketTimeoutException)
+                timeoutCode = current.getClass().getSimpleName();
         }
+        boolean timedOut = timeoutCode != null;
+        String phase = streaming ? (receivedEvent ? "stream_idle" : "first_event") : "request";
+        String message = timedOut
+                ? (streaming ? (receivedEvent ? "等待下一个 SSE 数据事件超时" : "等待首个 SSE 数据事件超时") : "等待完整模型响应超时")
+                    + "（配置 " + timeoutSeconds + " 秒）。可在模型源配置的高级设置中调整；已有任务保留原配置，请新建任务后重试。"
+                : "Check endpoint, API key and connectivity. Request/idle timeout is " + timeoutSeconds + " seconds.";
         return report("transport_error", null, JSON.createObjectNode()
-                .put("code", error.getClass().getSimpleName())
-                .put("message", "Check endpoint, API key, connectivity and request/idle timeout."), "", "", "");
+                .put("code", timedOut ? timeoutCode : error.getClass().getSimpleName())
+                .put("phase", timedOut ? phase : "")
+                .put("message", message), "", "", "");
     }
 
     private ProtocolException report(String event, Integer status, JsonNode error, String reason, String responseId, String requestId) {
@@ -69,6 +92,8 @@ final class ResponsesDiagnostics {
         append(summary, "reason", reason);
         append(summary, "response_id", responseId);
         append(summary, "request_id", requestId);
+        append(summary, "phase", error.path("phase").asText());
+        summary.append(" timeout_seconds=").append(timeoutSeconds);
         summary.append(" elapsed_ms=").append(elapsed()).append("] ");
         String message = error.path("message").asText();
         summary.append(message == null || message.isBlank() ? "Upstream supplied no error message." : sanitize(message));

@@ -3,6 +3,9 @@ import type { ToolCallResultEvent } from '@ag-ui/core'
 import { v4 as uuidv4 } from 'uuid'
 import { getCookie, getCookieName } from '@/dataRoom/utils/cookie'
 import type { PageResult } from '../types'
+import { createAguiSseSanitizer } from './agui-sse-sanitizer'
+import { AgentRunStopper } from './AgentRunStopper'
+import { agentTaskApi } from '../api'
 
 /**
  * Agent 对话运行回调
@@ -22,40 +25,12 @@ export interface AgentRunCallbacks {
   onError: (message: string) => void
 }
 
-/**
- * AG-UI 服务端在 interrupt 上会序列化出 "expiresAt":null，客户端 schema 仅接受 string 或缺省，
- * 这里在 SSE 字节流进入解析前将其剔除（带跨块缓冲，避免片段被 chunk 边界切开）。
- */
-const NULL_EXPIRES_PATTERN = /"expiresAt":null\s*,?\s*/g
-const CARRY_LENGTH = 32
-
 const sanitizingFetch: HttpAgentFetchFn = async (url, requestInit) => {
   const response = await fetch(url, requestInit)
   if (!response.body) {
     return response
   }
-  const decoder = new TextDecoder()
-  const encoder = new TextEncoder()
-  let carry = ''
-  const transform = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      const text = carry + decoder.decode(chunk, { stream: true })
-      // 保留末尾一小段，处理跨块的关键字片段
-      const safeLength = Math.max(0, text.length - CARRY_LENGTH)
-      const safe = text.slice(0, safeLength)
-      carry = text.slice(safeLength)
-      if (safe) {
-        controller.enqueue(encoder.encode(safe.replace(NULL_EXPIRES_PATTERN, '')))
-      }
-    },
-    flush(controller) {
-      if (carry) {
-        controller.enqueue(encoder.encode(carry.replace(NULL_EXPIRES_PATTERN, '')))
-        carry = ''
-      }
-    },
-  })
-  return new Response(response.body.pipeThrough(transform), {
+  return new Response(response.body.pipeThrough(createAguiSseSanitizer()), {
     status: response.status,
     statusText: response.statusText,
     headers: response.headers,
@@ -70,7 +45,7 @@ const sanitizingFetch: HttpAgentFetchFn = async (url, requestInit) => {
 export class AgentChatClient {
   private readonly threadId: string
   private readonly sourceId: string
-  private activeAgent: HttpAgent | null = null
+  private stopper: AgentRunStopper | null = null
 
   constructor(threadId: string, sourceId = '') {
     this.threadId = threadId
@@ -95,12 +70,16 @@ export class AgentChatClient {
       threadId: this.threadId,
       fetch: sanitizingFetch,
     })
-    this.activeAgent = agent
+    const runId = uuidv4()
+    this.stopper = new AgentRunStopper(
+      () => agentTaskApi.stop({ threadId: this.threadId, runId }),
+      () => agent.abortRun(),
+    )
     agent.setMessages([{ id: uuidv4(), role: 'user', content: text }])
 
     const toolNames = new Map<string, string>()
     await agent.runAgent(
-      { runId: uuidv4() },
+      { runId },
       {
         onTextMessageContentEvent: ({ event }) => {
           if (event.delta) {
@@ -134,8 +113,8 @@ export class AgentChatClient {
   /**
    * 中断当前运行
    */
-  abort() {
-    this.activeAgent?.abortRun()
+  abort(): Promise<void> {
+    return this.stopper?.stop() || Promise.resolve()
   }
 }
 

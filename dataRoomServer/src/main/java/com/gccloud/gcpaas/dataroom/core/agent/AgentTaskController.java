@@ -64,6 +64,16 @@ public class AgentTaskController {
         return Resp.success(true);
     }
 
+    @PostMapping("/stop")
+    @RequiresRoles(value = DataRoomRole.DEVELOPER)
+    @Operation(summary = "停止任务运行", description = "仅停止当前用户任务的指定runId，支持幂等重试")
+    public Resp<Boolean> stop(@RequestBody StopRequest dto) {
+        agentTaskService.stopRun(dto.threadId(), dto.runId());
+        return Resp.success(true);
+    }
+
+    public record StopRequest(String threadId, String runId) {}
+
     @PostMapping("/delete/{threadId}")
     @RequiresRoles(value = DataRoomRole.DEVELOPER)
     @Operation(summary = "删除任务")

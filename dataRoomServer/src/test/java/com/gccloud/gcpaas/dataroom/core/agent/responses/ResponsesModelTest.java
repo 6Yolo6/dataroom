@@ -16,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
@@ -25,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class ResponsesModelTest {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ResponsesModelTest.class);
     private HttpServer server;
     private String base;
     private Function<JsonNode, Reply> handler;
@@ -155,7 +158,72 @@ class ResponsesModelTest {
     @Test void idleTimeoutTerminatesWithoutRetry() {
         HttpTransport transport=mock(HttpTransport.class);AtomicBoolean cancelled=new AtomicBoolean();when(transport.stream(any())).thenReturn(Flux.<String>never().doOnCancel(()->cancelled.set(true)));
         RuntimeException error=assertThrows(RuntimeException.class,()->new ResponsesModel("key","model",base,true,null,1,transport).stream(user(),null,null).blockLast(Duration.ofSeconds(3)));
-        assertTrue(cancelled.get());assertTrue(error.getMessage().contains("Timeout"));verify(transport,times(1)).stream(any());
+        assertTrue(cancelled.get());assertTrue(error.getMessage().contains("Timeout"));
+        assertTrue(error.getMessage().contains("timeout_seconds=1"));assertTrue(error.getMessage().contains("phase=first_event"));
+        verify(transport,times(1)).stream(any());
+    }
+
+    @Test void actualStreamingConnectionCanOutliveItsIdleBudgetWhileDataContinues() {
+        server.createContext("/timing", exchange -> {
+            received.add(parse(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try {
+                for (int i = 0; i < 8; i++) {
+                    exchange.getResponseBody().write(event("response.output_text.delta", Map.of("delta", "x")).getBytes(StandardCharsets.UTF_8));
+                    exchange.getResponseBody().flush();
+                    Thread.sleep(200);
+                }
+                exchange.getResponseBody().write(completed(response(message("xxxxxxxx"))).getBytes(StandardCharsets.UTF_8));
+            } catch (InterruptedException e) { log.debug("Test stream interrupted", e); Thread.currentThread().interrupt(); }
+            finally { exchange.close(); }
+        });
+        long start = System.nanoTime();
+        List<ChatResponse> chunks = new ResponsesModel("key", "model", base.replace("/api/v1", "/timing"), true, null, 1)
+                .stream(user(), null, null).collectList().block(Duration.ofSeconds(6));
+        assertEquals("xxxxxxxx", collect(chunks).getFirstContentBlock(TextBlock.class).getText());
+        assertTrue(Duration.ofNanos(System.nanoTime() - start).toMillis() >= 1400);
+        assertEquals(1, received.size());
+    }
+
+    @Test void actualStreamIdleTimeoutReportsPhaseAndNeverEmitsPendingToolCalls() throws Exception {
+        CountDownLatch sent = new CountDownLatch(1);
+        server.createContext("/timing", exchange -> {
+            received.add(parse(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try {
+                exchange.getResponseBody().write(event("response.output_item.done", Map.of("output_index", 0,
+                        "item", call("pending", "writePage", "{}"))).getBytes(StandardCharsets.UTF_8));
+                exchange.getResponseBody().flush(); sent.countDown();
+                Thread.sleep(1600);
+            } catch (InterruptedException e) { log.debug("Test stream interrupted", e); Thread.currentThread().interrupt(); }
+            finally { exchange.close(); }
+        });
+        List<ChatResponse> chunks = new ArrayList<>();
+        RuntimeException error = assertThrows(RuntimeException.class, () -> new ResponsesModel("key", "model",
+                base.replace("/api/v1", "/timing"), true, null, 1).stream(user(), null, null)
+                .doOnNext(chunks::add).blockLast(Duration.ofSeconds(5)));
+        assertTrue(sent.await(1, TimeUnit.SECONDS));
+        assertTrue(error.getMessage().contains("timeout_seconds=1"), error.getMessage());
+        assertTrue(error.getMessage().contains("phase=stream_idle"), error.getMessage());
+        assertTrue(chunks.stream().flatMap(c -> c.getContent().stream()).noneMatch(ToolUseBlock.class::isInstance));
+        assertEquals(1, received.size());
+    }
+
+    @Test void nonStreamingTimeoutReportsRequestPhaseAndCancelsWithoutRetry() throws Exception {
+        HttpTransport transport = mock(HttpTransport.class);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        when(transport.execute(any())).thenAnswer(invocation -> {
+            try { Thread.sleep(3000); return null; }
+            catch (InterruptedException e) { log.debug("Expected request cancellation", e); interrupted.countDown(); throw e; }
+        });
+        RuntimeException error = assertThrows(RuntimeException.class, () -> new ResponsesModel("key", "model", base,
+                false, null, 1, transport).stream(user(), null, null).blockLast(Duration.ofSeconds(4)));
+        assertTrue(error.getMessage().contains("timeout_seconds=1"));
+        assertTrue(error.getMessage().contains("phase=request"));
+        assertTrue(interrupted.await(1, TimeUnit.SECONDS));
+        verify(transport, times(1)).execute(any());
     }
 
     @Test void systemUserAndImageInputMapWithoutServerSideFetch() {
@@ -241,7 +309,7 @@ class ResponsesModelTest {
         var logger=(ch.qos.logback.classic.Logger)org.slf4j.LoggerFactory.getLogger(ResponsesDiagnostics.class);
         var appender=new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();appender.start();logger.addAppender(appender);
         try {
-            var diagnostics=new ResponsesDiagnostics("local-test-key");
+            var diagnostics=new ResponsesDiagnostics("local-test-key", true, 300);
             var error=diagnostics.event("response.failed",JSON.valueToTree(Map.of("response",Map.of("error",Map.of("code","server_error","message","Model failed\nlocal-test-key Bearer sk-another-value "+"x".repeat(1000))))),null);
             String text=error.getMessage();assertTrue(text.length()<1100);assertFalse(text.contains("\n"));assertFalse(text.contains("local-test-key"));assertFalse(text.contains("sk-another-value"));
             assertEquals(1,appender.list.size());assertEquals(text,appender.list.get(0).getFormattedMessage());
