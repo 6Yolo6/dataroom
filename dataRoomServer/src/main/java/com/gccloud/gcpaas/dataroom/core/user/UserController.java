@@ -178,11 +178,16 @@ public class UserController {
     }
 
     @PostMapping("/profile/update")
-    @RequiresRoles(value = DataRoomRole.DEVELOPER)
+    @RequiresRoles(value = DataRoomRole.SHARER)
     @Operation(summary = "更新个人信息", description = "仅允许修改用户名和密码")
     
     public Resp<Void> updateProfile(@RequestBody UserProfileDTO dto) {
         LoginUser currentUser = LoginUserUtils.getCurrentUser();
+        if (currentUser == null || StringUtils.isBlank(currentUser.getId()) || StringUtils.isBlank(currentUser.getAccount())
+                || (currentUser.getExtProps() != null && Boolean.TRUE.equals(currentUser.getExtProps().get(
+                com.gccloud.gcpaas.dataroom.core.page.service.PageShareService.SHARE_EXT_FLAG)))) {
+            throw new DataRoomException("仅登录用户可修改本人信息", 403);
+        }
         userService.updateProfile(currentUser.getAccount(), dto.getUsername(), dto.getPassword());
         return Resp.success(null);
     }

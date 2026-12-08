@@ -74,7 +74,10 @@ public class ShiroAuthRealm extends AuthorizingRealm {
     protected AuthorizationInfo doGetAuthorizationInfo(PrincipalCollection principals) {
         LoginUser user = (LoginUser) principals.getPrimaryPrincipal();
         SimpleAuthorizationInfo info = new SimpleAuthorizationInfo();
-        info.setRoles(user.getRoleCodeList().stream().collect(Collectors.toSet()));
+        java.util.Set<String> roles = user.getRoleCodeList().stream().map(String::trim).collect(Collectors.toSet());
+        if (roles.contains(com.gccloud.gcpaas.dataroom.core.constant.DataRoomRole.MANAGER)) roles.add(com.gccloud.gcpaas.dataroom.core.constant.DataRoomRole.DEVELOPER);
+        if (roles.contains(com.gccloud.gcpaas.dataroom.core.constant.DataRoomRole.DEVELOPER)) roles.add(com.gccloud.gcpaas.dataroom.core.constant.DataRoomRole.SHARER);
+        info.setRoles(roles);
         return info;
     }
 

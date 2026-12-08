@@ -2,6 +2,7 @@ import axios, {type AxiosInstance, type AxiosRequestConfig, type AxiosResponse} 
 import {ElMessage} from 'element-plus'
 import {getCookie, getCookieName} from './cookie'
 import {type Router} from "vue-router";
+import { pageDatasetContext } from '@/dataRoom/access/page-dataset-context'
 
 /**
  * 路由实例，用于跳转登录页
@@ -47,6 +48,11 @@ const logRequestError = (label: string, error: unknown) => {
  */
 service.interceptors.request.use(
   (config) => {
+    // Standard chart queries and page scripts using request share the same page context.
+    if (config.url === '/dataRoom/dataset/run' && config.data && typeof config.data === 'object') {
+      const context = pageDatasetContext(router?.currentRoute.value)
+      if (context) config.data = { ...config.data, ...context }
+    }
     // 从 Cookie 中获取认证信息并添加到请求头
     const cookieName = getCookieName()
     const cookieValue = getCookie(cookieName)

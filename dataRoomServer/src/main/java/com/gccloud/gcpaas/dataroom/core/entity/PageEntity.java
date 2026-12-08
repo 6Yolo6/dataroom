@@ -16,6 +16,11 @@ import org.springframework.ai.tool.annotation.ToolParam;
 @Schema(description = "页面实体")
 @TableName("dr_page")
 public class PageEntity extends BaseEntity {
+    @TableField(exist = false)
+    @Schema(hidden = true)
+    @ToolParam(required = false, description = "服务端计算的操作权限；新增时忽略")
+    private com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.AccessView permissions;
+
     /**
      * 页面名称
      */

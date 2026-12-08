@@ -12,6 +12,12 @@ import java.util.Map;
  */
 @Data
 public class DatasetRunRequest {
+    @Schema(description = "访问者取数的已发布页面编码；开发者直接执行时可省略", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    private String pageCode;
+
+    @Schema(description = "访问者必须为published", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    private com.gccloud.gcpaas.dataroom.core.constant.PageStatus pageStatus;
+
     /**
      * 数据集编码
      */

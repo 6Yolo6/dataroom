@@ -15,6 +15,8 @@ import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.harness.agent.tools.McpServerConfig;
 import io.agentscope.harness.agent.tools.ToolsConfig;
 import io.agentscope.spring.boot.agui.common.AguiAgentRegistryCustomizer;
+import io.agentscope.spring.boot.agui.common.AguiProperties;
+import io.agentscope.spring.boot.agui.common.ThreadSessionManager;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -90,18 +92,21 @@ public class DataRoomAgentConfiguration {
     private Environment environment;
 
     private Path workspacePath;
-    private volatile boolean mcpAvailable = false;
-
     @PostConstruct
     public void init() {
         workspacePath = Path.of(agentProperties.getWorkspaceDir()).toAbsolutePath().normalize();
         seedWorkspace();
         defaultSystemPrompt = loadClasspathSystemPrompt();
-        mcpAvailable = internalMcpTokenService.ensureInternalToken(
-                agentProperties.getInternalTokenAccount(), agentProperties.getInternalTokenName());
-        if (!mcpAvailable) {
-            log.warn("内置MCP令牌不可用，Agent 将无法调用大屏设计工具，仅保留对话能力");
+        internalMcpTokenService.initialize(agentProperties.getInternalTokenName());
+    }
+
+    @org.springframework.context.annotation.Bean
+    public ThreadSessionManager dataRoomThreadSessionManager(AguiProperties properties) {
+        if (!properties.isServerSideMemory()) {
+            throw new IllegalStateException("智能体用户身份隔离要求 agentscope.agui.server-side-memory=true");
         }
+        return new UserBoundAguiSessionManager(properties.getMaxThreadSessions(), properties.getSessionTimeoutMinutes(),
+                internalMcpTokenService, this::createAgentForUser);
     }
 
     /**
@@ -110,23 +115,37 @@ public class DataRoomAgentConfiguration {
     @org.springframework.context.annotation.Bean
     public AguiAgentRegistryCustomizer dataRoomAguiAgentRegistryCustomizer() {
         return registry -> {
-            registry.registerFactory(AGENT_ID, this::createAgent);
+            // The session manager receives the authenticated userId explicitly. A plain Supplier
+            // has no caller context, so direct/global factory lookup must fail closed.
+            registry.registerFactory(AGENT_ID, DataRoomAgentConfiguration::rejectUnboundFactory);
             Runnable register = () -> modelSourceService.sourceIds().forEach(id ->
-                    registry.registerFactory(AGENT_ID + "--" + id, () -> createAgent(modelSourceService.resolve(id), id)));
+                    registry.registerFactory(AGENT_ID + "--" + id, DataRoomAgentConfiguration::rejectUnboundFactory));
             register.run();
             modelSourceService.setChangeListener(register);
         };
     }
 
-    private Agent createAgent() {
-        if (modelSourceService != null && modelSourceService.hasDefault()) {
-            String id = modelSourceService.defaultSourceId();
-            return createAgent(modelSourceService.resolve(id), id);
-        }
-        return createAgent(agentProperties.getModel(), null);
+    private static Agent rejectUnboundFactory() {
+        throw new IllegalStateException("创建智能体需要已验证的用户会话");
     }
 
-    private Agent createAgent(AgentProperties.Model modelConfig, String sourceId) {
+    private Agent createAgentForUser(String userId, String requestedAgentId) {
+        internalMcpTokenService.requireDeveloperUser(userId);
+        if (requestedAgentId != null && requestedAgentId.startsWith(AGENT_ID + "--")) {
+            String sourceId = requestedAgentId.substring((AGENT_ID + "--").length());
+            return createAgent(modelSourceService.resolve(sourceId), sourceId, userId);
+        }
+        if (!AGENT_ID.equals(requestedAgentId)) {
+            throw new IllegalArgumentException("未知的智能体标识");
+        }
+        if (modelSourceService != null && modelSourceService.hasDefault()) {
+            String id = modelSourceService.defaultSourceId();
+            return createAgent(modelSourceService.resolve(id), id, userId);
+        }
+        return createAgent(agentProperties.getModel(), null, userId);
+    }
+
+    private Agent createAgent(AgentProperties.Model modelConfig, String sourceId, String userId) {
         Model configuredModel = buildModel(modelConfig);
         if (sourceId != null) configuredModel = new SourceBoundModel(sourceId, modelSourceService, configuredModel);
         HarnessAgent.Builder builder = HarnessAgent.builder()
@@ -149,7 +168,7 @@ public class DataRoomAgentConfiguration {
                 // 工具面已收敛到 MCP 与平台工具，默认权限模式下所有工具调用都会挂起等待审批，
                 // 对话场景无人值守，直接放行（BYPASS）
                 .permissionContext(PermissionContextState.builder().mode(PermissionMode.BYPASS).build());
-        ToolsConfig toolsConfig = buildToolsConfig();
+        ToolsConfig toolsConfig = buildToolsConfig(userId);
         if (toolsConfig != null) {
             builder.toolsConfig(toolsConfig);
         }
@@ -194,16 +213,13 @@ public class DataRoomAgentConfiguration {
     /**
      * 构造工具配置：内置本系统 MCP 服务（代码写死），合并固定目录 tools.json 中额外声明的 MCP 服务。
      */
-    private ToolsConfig buildToolsConfig() {
+    ToolsConfig buildToolsConfig(String userId) {
         ToolsConfig toolsConfig = loadWorkspaceToolsConfig();
-        if (!mcpAvailable) {
-            return toolsConfig;
-        }
         String mcpUrl = resolveInternalMcpUrl();
         McpServerConfig dataroomServer = new McpServerConfig();
         dataroomServer.setTransport("streamableHttp");
         dataroomServer.setUrl(mcpUrl);
-        dataroomServer.setHeaders(Map.of("Authorization", "Bearer " + internalMcpTokenService.getRawToken()));
+        dataroomServer.setHeaders(Map.of("Authorization", "Bearer " + internalMcpTokenService.getOrCreateToken(userId)));
         Map<String, McpServerConfig> servers = toolsConfig.getMcpServers() == null
                 ? new LinkedHashMap<>() : new LinkedHashMap<>(toolsConfig.getMcpServers());
         // 内置服务固定覆盖同名配置

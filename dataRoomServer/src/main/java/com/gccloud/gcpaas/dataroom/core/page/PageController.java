@@ -50,6 +50,13 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.springframework.transaction.annotation.Transactional;
+import com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService;
+import com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.Action;
 
 /**
  * 页面
@@ -70,6 +77,8 @@ public class PageController {
     private PageStageService pageStageService;
     @Resource
     private PageShareService pageShareService;
+    @Resource
+    private PageAccessService pageAccessService;
 
     /**
      * 列表查询
@@ -90,12 +99,39 @@ public class PageController {
     public Resp<List<PageEntity>> list(
             @RequestParam(name = "name", required = false) String name,
             @RequestParam(name = "parentCode", required = false) String parentCode) {
-        LambdaQueryWrapper<PageEntity> queryWrapper = new LambdaQueryWrapper<>();
-        queryWrapper.eq(StringUtils.isNotBlank(parentCode), PageEntity::getParentCode, parentCode);
-        queryWrapper.like(StringUtils.isNotBlank(name), PageEntity::getName, name);
-        queryWrapper.orderByDesc(PageEntity::getUpdateDate);
-        List<PageEntity> list = pageService.list(queryWrapper);
-        return Resp.success(list);
+        List<PageEntity> all = pageService.list(new LambdaQueryWrapper<PageEntity>()
+                .orderByDesc(PageEntity::getUpdateDate));
+        Set<String> visible = new HashSet<>();
+        Map<String, PageEntity> byCode = all.stream().collect(Collectors.toMap(PageEntity::getCode, p -> p));
+        for (PageEntity page : all) {
+            page.setPermissions(pageAccessService.permissions(page));
+            var permissions = page.getPermissions();
+            if (!(permissions.edit() || permissions.publish() || permissions.delete() || permissions.share() || permissions.manage())) continue;
+            visible.add(page.getCode());
+            Set<String> visited = new HashSet<>();
+            PageEntity ancestor = byCode.get(page.getParentCode());
+            while (ancestor != null && ancestor.getPageType() == PageType.DIRECTORY && visited.add(ancestor.getCode())) {
+                visible.add(ancestor.getCode());
+                ancestor = byCode.get(ancestor.getParentCode());
+            }
+        }
+        return Resp.success(all.stream().filter(page -> visible.contains(page.getCode()))
+                .filter(page -> StringUtils.isBlank(parentCode) || StringUtils.equals(parentCode, page.getParentCode()))
+                .filter(page -> StringUtils.isBlank(name) || StringUtils.containsIgnoreCase(page.getName(), name.trim()))
+                .toList());
+    }
+
+    @GetMapping("/published")
+    @RequiresRoles(value = DataRoomRole.SHARER)
+    @Operation(summary = "我的看板", description = "只返回当前身份获授权的已发布看板")
+    public Resp<List<PageEntity>> published(@RequestParam(name = "name", required = false) String name) {
+        List<PageEntity> candidates = pageService.list(new LambdaQueryWrapper<PageEntity>()
+                .eq(PageEntity::getPageStatus, PageStatus.PUBLISHED)
+                .ne(PageEntity::getPageType, PageType.DIRECTORY)
+                .like(StringUtils.isNotBlank(name), PageEntity::getName, StringUtils.trim(name))
+                .orderByDesc(PageEntity::getUpdateDate));
+        return Resp.success(candidates.stream().filter(page -> pageAccessService.allowed(page, Action.VIEW))
+                .peek(page -> page.setPermissions(pageAccessService.permissions(page))).toList());
     }
 
     /**
@@ -109,11 +145,13 @@ public class PageController {
     @Operation(summary = "详情", description = "根据编码查询")
     @Parameters({@Parameter(name = "code", description = "页面编码", in = ParameterIn.PATH)})
     public Resp<PageEntity> detail(@PathVariable("code") String code) {
-        PageEntity pageDesignEntity = pageMapper.getByCode(code);
-        LoginUser loginUser = LoginUserUtils.getCurrentUser();
-        PageStatus pageStatus = pageDesignEntity == null ? null : pageDesignEntity.getPageStatus();
-        pageShareService.assertShareAccessToPage(loginUser, code, pageStatus);
-        return Resp.success(pageDesignEntity);
+        PageEntity page = pageAccessService.requirePage(code);
+        page.setPermissions(pageAccessService.permissions(page));
+        var permissions = page.getPermissions();
+        if (!(permissions.edit() || permissions.publish() || permissions.delete() || permissions.share() || permissions.manage())) {
+            pageAccessService.requireRead(code, page.getPageStatus());
+        }
+        return Resp.success(page);
     }
 
     /**
@@ -129,18 +167,28 @@ public class PageController {
             "本工具创建默认页面配置，组件chartList等完整配置通过updatePageConfig写入")
     
     @Operation(summary = "新增", description = "新增页面")
+    @Transactional(rollbackFor = Exception.class)
     public Resp<Map<String, String>> newPage(@RequestBody PageEntity pageEntity) {
-        log.info("新增页面 {}", pageEntity);
+        // Audit identity and lifecycle state are always supplied by the server.
+        pageEntity.setCreateUser(null);
+        pageEntity.setUpdateUser(null);
+        pageEntity.setCreateDate(null);
+        pageEntity.setUpdateDate(null);
+        pageEntity.setTenantCode(null);
+        pageEntity.setDelFlag("0");
         if (StringUtils.isBlank(pageEntity.getCode())) {
             pageEntity.setCode(CodeWorker.generateCode(null));
         }
         if (StringUtils.isBlank(pageEntity.getParentCode())) {
             pageEntity.setParentCode("root");
         }
+        if (pageMapper.getByCode(pageEntity.getCode()) != null) throw new DataRoomException("页面编码已存在");
+        requireParent(pageEntity.getParentCode(), null);
         // 防止AI生成时自定义ID
         pageEntity.setId(null);
         pageEntity.setPageStatus(PageStatus.DESIGN);
         pageService.save(pageEntity);
+        pageAccessService.grantCreator(pageEntity.getCode());
         if (PageType.DIRECTORY != pageEntity.getPageType()) {
             // 新增一个开发态
             PageStageEntity pageStage = new PageStageEntity();
@@ -165,9 +213,22 @@ public class PageController {
     @RequiresRoles(value = DataRoomRole.DEVELOPER)
     @Operation(summary = "更新", description = "更新页面")
     public Resp<String> update(@RequestBody PageEntity pageDesignEntity) {
-        pageDesignEntity.setUpdateDate(new Date());
-        pageService.updateById(pageDesignEntity);
-        return Resp.success(pageDesignEntity.getId());
+        PageEntity original = pageService.getById(pageDesignEntity.getId());
+        if (original == null) throw new DataRoomException("页面不存在", 404);
+        pageAccessService.require(original.getCode(), Action.EDIT);
+        requireParent(pageDesignEntity.getParentCode(), original.getCode());
+        PageEntity update = new PageEntity();
+        update.setId(original.getId());
+        update.setCode(null);
+        update.setPageStatus(null);
+        update.setDelFlag(null);
+        update.setName(pageDesignEntity.getName());
+        update.setRemark(pageDesignEntity.getRemark());
+        update.setThumbnail(pageDesignEntity.getThumbnail());
+        update.setParentCode(pageDesignEntity.getParentCode());
+        update.setUpdateDate(new Date());
+        pageService.updateById(update);
+        return Resp.success(original.getId());
     }
 
     /**
@@ -181,8 +242,14 @@ public class PageController {
     @Operation(summary = "复制页面", description = "根据编码复制页面设计态")
     @Parameters({@Parameter(name = "code", description = "页面编码", in = ParameterIn.PATH)})
     
+    @Transactional(rollbackFor = Exception.class)
     public Resp<String> copy(@PathVariable("code") String code) {
-        return Resp.success(pageService.copyDesign(code));
+        pageAccessService.require(code, Action.EDIT);
+        PageEntity source = pageAccessService.requirePage(code);
+        requireParent(source.getParentCode(), null);
+        String copiedCode = pageService.copyDesign(code);
+        pageAccessService.grantCreator(copiedCode);
+        return Resp.success(copiedCode);
     }
 
     /**
@@ -201,6 +268,7 @@ public class PageController {
         if (StringUtils.isBlank(pageRenameDto.getName())) {
             throw new DataRoomException("页面名称不能为空");
         }
+        pageAccessService.require(pageRenameDto.getCode(), Action.EDIT);
         LambdaUpdateWrapper<PageEntity> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.eq(PageEntity::getCode, pageRenameDto.getCode());
         updateWrapper.set(PageEntity::getName, pageRenameDto.getName());
@@ -226,6 +294,7 @@ public class PageController {
         if (StringUtils.isBlank(dto.getThumbnail())) {
             throw new DataRoomException("封面地址不能为空");
         }
+        pageAccessService.require(dto.getCode(), Action.EDIT);
         LambdaUpdateWrapper<PageEntity> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.eq(PageEntity::getCode, dto.getCode());
         updateWrapper.set(PageEntity::getThumbnail, dto.getThumbnail());
@@ -248,7 +317,11 @@ public class PageController {
     @RequiresRoles(value = DataRoomRole.DEVELOPER)
     @Operation(summary = "发布", description = "发布页面")
     
+    @Transactional(rollbackFor = Exception.class)
     public Resp<String> publish(@RequestBody PagePublishDto pagePublishDto) throws JsonProcessingException {
+        pageAccessService.require(pagePublishDto.getPageCode(), Action.PUBLISH);
+        PageStageEntity design = pageStageService.getByCode(pagePublishDto.getPageCode(), PageStatus.DESIGN);
+        if (design == null) throw new DataRoomException("页面设计态不存在", 404);
         // 修改发布状态
         LambdaUpdateWrapper<PageEntity> updateWrapper = new LambdaUpdateWrapper<PageEntity>()
                 .set(PageEntity::getPageStatus, PageStatus.PUBLISHED)
@@ -287,7 +360,9 @@ public class PageController {
     @RequiresRoles(value = DataRoomRole.DEVELOPER)
     @Operation(summary = "取消发布", description = "取消发布")
     
+    @Transactional(rollbackFor = Exception.class)
     public Resp<Void> offline(@RequestBody PageOfflineDto pageOfflineDto) {
+        pageAccessService.require(pageOfflineDto.getCode(), Action.PUBLISH);
         LambdaUpdateWrapper<PageEntity> updateWrapper = new LambdaUpdateWrapper<PageEntity>()
                 .set(PageEntity::getPageStatus, PageStatus.DESIGN)
                 .set(PageEntity::getUpdateDate, new Date())
@@ -315,8 +390,12 @@ public class PageController {
     @RequiresRoles(value = DataRoomRole.DEVELOPER)
     @Operation(summary = "删除", description = "根据编码删除")
     @Parameters({@Parameter(name = "code", description = "页面编码", in = ParameterIn.PATH)})
+    @Transactional(rollbackFor = Exception.class)
     public Resp<Void> delete(@PathVariable("code") String pageCode) {
-
+        PageEntity page = pageAccessService.requirePage(pageCode);
+        pageAccessService.require(pageCode, Action.DELETE);
+        if (page.getPageType() == PageType.DIRECTORY && pageService.count(new LambdaQueryWrapper<PageEntity>()
+                .eq(PageEntity::getParentCode, pageCode)) > 0) throw new DataRoomException("请先移出或删除目录内的页面");
         LambdaQueryWrapper<PageStageEntity> deleteStageWrapper = new LambdaQueryWrapper<>();
         deleteStageWrapper.eq(PageStageEntity::getPageCode, pageCode);
         pageStageService.remove(deleteStageWrapper);
@@ -326,6 +405,7 @@ public class PageController {
         pageService.remove(deleteDesignWrapper);
 
         pageShareService.deleteByPageCode(pageCode);
+        pageAccessService.deleteByPageCode(pageCode);
 
         return Resp.success(null);
     }
@@ -346,6 +426,7 @@ public class PageController {
     @Operation(summary = "更新页面配置", description = "更新页面配置")
     
     public Resp<Boolean> updatePageConfig(@RequestBody PageStageEntity pageStage) {
+        pageAccessService.require(pageStage.getPageCode(), Action.EDIT);
         LambdaUpdateWrapper<PageStageEntity> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.set(PageStageEntity::getPageConfig, JSON.toJSONString(pageStage.getPageConfig()));
         updateWrapper.eq(PageStageEntity::getPageCode, pageStage.getPageCode());
@@ -366,6 +447,7 @@ public class PageController {
     @Operation(summary = "更新页面配置", description = "更新页面配置")
     
     public Resp<Boolean> updatePageConfig4Preview(@RequestBody PageStageEntity pageStage) {
+        pageAccessService.require(pageStage.getPageCode(), Action.EDIT);
         // 查看是否有预览态
         PageStageEntity pageStageEntity = pageStageService.getByCode(pageStage.getPageCode(), PageStatus.PREVIEW);
         if (pageStageEntity == null) {
@@ -408,7 +490,7 @@ public class PageController {
     
     public Resp<PageStageVo> getPageConfig(@PathVariable("pageCode") String pageCode, @PathVariable("pageStatus") String pageStatusStr) {
         PageStatus pageStatus = PageStatus.fromValue(pageStatusStr);
-        pageShareService.assertShareAccessToPage(LoginUserUtils.getCurrentUser(), pageCode, pageStatus);
+        pageAccessService.requireRead(pageCode, pageStatus);
         LambdaQueryWrapper<PageStageEntity> queryWrapper = new LambdaQueryWrapper<>();
         queryWrapper.eq(PageStageEntity::getPageCode, pageCode);
         queryWrapper.eq(PageStageEntity::getPageStatus, pageStatus);
@@ -438,6 +520,7 @@ public class PageController {
     @RequiresRoles(value = DataRoomRole.DEVELOPER)
     @Operation(summary = "历史记录", description = "根据时间、状态查询历史")
     public Resp<PageVo<PageStageEntity>> stagePage(PageStageSearchDto stageSearch) throws ParseException {
+        pageAccessService.require(stageSearch.getCode(), Action.EDIT);
         Page<PageStageEntity> searchPage = new Page<>(stageSearch.getCurrent(), stageSearch.getSize());
         LambdaQueryWrapper<PageStageEntity> queryWrapper = new LambdaQueryWrapper<>();
         // 排除的字段
@@ -467,6 +550,7 @@ public class PageController {
     @Operation(summary = "新增历史备份", description = "为设计器创建一条历史记录")
     
     public Resp<String> historyBackup(@RequestBody PageHistoryBackupDto dto) {
+        pageAccessService.require(dto.getPageCode(), Action.EDIT);
         return Resp.success(pageStageService.backupHistory(dto));
     }
 
@@ -476,6 +560,7 @@ public class PageController {
     @Parameters({@Parameter(name = "id", description = "历史记录ID", in = ParameterIn.PATH)})
     
     public Resp<String> historyDelete(@PathVariable("id") String id) {
+        requireStageEdit(id);
         return Resp.success(pageStageService.deleteHistoryById(id));
     }
 
@@ -484,6 +569,7 @@ public class PageController {
     @Operation(summary = "修改历史备注", description = "根据历史记录ID修改备注")
     
     public Resp<String> historyRemark(@RequestBody PageHistoryRemarkDto dto) {
+        requireStageEdit(dto.getId());
         return Resp.success(pageStageService.updateHistoryRemark(dto.getId(), dto.getRemark()));
     }
 
@@ -498,8 +584,8 @@ public class PageController {
     @Operation(summary = "删除单条历史", description = "根据主键删除历史")
     @Parameters({@Parameter(name = "id", description = "历史主键", in = ParameterIn.PATH)})
     public Resp<String> stageDelete(@PathVariable("id") String id) {
-        pageStageService.removeById(id);
-        return Resp.success(id);
+        requireStageEdit(id);
+        return Resp.success(pageStageService.deleteHistoryById(id));
     }
 
     /**
@@ -513,6 +599,7 @@ public class PageController {
     @Parameters({@Parameter(name = "code", description = "页面编码", in = ParameterIn.PATH)})
     
     public Resp<Void> stageClear(@PathVariable("code") String code, @PathVariable("state") String state) {
+        pageAccessService.require(code, Action.EDIT);
         PageStatus pageStatus = PageStatus.fromValue(state);
         if (!(pageStatus == PageStatus.HISTORY || pageStatus == PageStatus.SNAPSHOT)) {
             throw new DataRoomException("状态错误");
@@ -530,6 +617,7 @@ public class PageController {
     @Parameters({@Parameter(name = "id", description = "历史记录ID", in = ParameterIn.PATH)})
     
     public Resp<String> historyRollback(@PathVariable("id") String id) {
+        requireStageEdit(id);
         return Resp.success(pageStageService.rollbackDesignByHistoryId(id));
     }
 
@@ -545,25 +633,27 @@ public class PageController {
     @Parameters({@Parameter(name = "id", description = "历史记录ID", in = ParameterIn.PATH)})
     
     public Resp<String> stageRollback(@PathVariable("id") String id) {
-        // 兼容旧的状态互换逻辑，设计器必须改用 /history/rollback/{id} 的快照复制语义接口。
-        PageStageEntity pageStage = pageStageService.getById(id);
+        requireStageEdit(id);
+        return Resp.success(pageStageService.rollbackDesignByHistoryId(id));
+    }
 
-        // 当前设计态修改为历史
-        LambdaUpdateWrapper<PageStageEntity> updateWrapper = new LambdaUpdateWrapper<>();
-        updateWrapper.eq(PageStageEntity::getPageCode, pageStage.getPageCode());
-        updateWrapper.eq(PageStageEntity::getPageStatus, PageStatus.DESIGN);
-        updateWrapper.set(PageStageEntity::getUpdateDate, new Date());
-        updateWrapper.set(PageStageEntity::getPageStatus, PageStatus.HISTORY);
-        pageStageService.update(updateWrapper);
+    private void requireStageEdit(String id) {
+        PageStageEntity stage = pageStageService.getById(id);
+        if (stage == null) throw new DataRoomException("历史记录不存在", 404);
+        pageAccessService.require(stage.getPageCode(), Action.EDIT);
+    }
 
-        // 历史态转为设计态
-        updateWrapper = new LambdaUpdateWrapper<>();
-        updateWrapper.eq(PageStageEntity::getId, id);
-        updateWrapper.set(PageStageEntity::getUpdateDate, new Date());
-        updateWrapper.set(PageStageEntity::getPageStatus, PageStatus.DESIGN);
-        pageStageService.update(updateWrapper);
-
-        return Resp.success(id);
+    private void requireParent(String parentCode, String movingCode) {
+        if (StringUtils.isBlank(parentCode) || "root".equals(parentCode)) return;
+        Set<String> visited = new HashSet<>();
+        String code = parentCode;
+        while (StringUtils.isNotBlank(code) && !"root".equals(code)) {
+            if (StringUtils.equals(code, movingCode) || !visited.add(code)) throw new DataRoomException("目录层级不能形成循环");
+            PageEntity parent = pageAccessService.requirePage(code);
+            if (parent.getPageType() != PageType.DIRECTORY) throw new DataRoomException("目标目录不存在");
+            if (StringUtils.equals(code, parentCode)) pageAccessService.require(code, Action.EDIT);
+            code = parent.getParentCode();
+        }
     }
 
 }

@@ -20,7 +20,7 @@ class RealtimeDatasetWebSocketConfigurationTest {
     @Test
     void registersRealtimeDatasetSubscribeEndpoint() {
         RealtimeDatasetWebSocketHandler handler = new RealtimeDatasetWebSocketHandler();
-        RealtimeDatasetWebSocketConfiguration configuration = new RealtimeDatasetWebSocketConfiguration(handler);
+        RealtimeDatasetWebSocketConfiguration configuration = new RealtimeDatasetWebSocketConfiguration(handler, org.mockito.Mockito.mock(com.gccloud.gcpaas.dataroom.core.dataset.ws.DeveloperDatasetHandshakeInterceptor.class));
         RecordingWebSocketHandlerRegistry registry = new RecordingWebSocketHandlerRegistry();
 
         configuration.registerWebSocketHandlers(registry);

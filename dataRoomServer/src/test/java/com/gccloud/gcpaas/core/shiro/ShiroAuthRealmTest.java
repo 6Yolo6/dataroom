@@ -121,7 +121,8 @@ class ShiroAuthRealmTest {
                 realm, "doGetAuthorizationInfo", info.getPrincipals());
 
         assertEquals("jwt-user", principal.getAccount());
-        assertEquals(Set.of(DataRoomRole.MANAGER), authorizationInfo.getRoles());
+        assertEquals(Set.of(DataRoomRole.MANAGER, DataRoomRole.DEVELOPER, DataRoomRole.SHARER),
+                authorizationInfo.getRoles());
         verify(userService).getByAccount("jwt-user");
     }
 

@@ -1,14 +1,18 @@
 package com.gccloud.gcpaas.dataroom.core.agent;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.gccloud.gcpaas.dataroom.core.constant.DataRoomRole;
+import com.gccloud.gcpaas.dataroom.core.constant.UserStatus;
 import com.gccloud.gcpaas.dataroom.core.entity.McpTokenEntity;
 import com.gccloud.gcpaas.dataroom.core.entity.UserEntity;
+import com.gccloud.gcpaas.dataroom.core.exception.DataRoomException;
 import com.gccloud.gcpaas.dataroom.core.mapper.McpTokenMapper;
 import com.gccloud.gcpaas.dataroom.core.mapper.UserMapper;
+import com.gccloud.gcpaas.dataroom.core.page.service.PageShareService;
+import com.gccloud.gcpaas.dataroom.core.shiro.LoginUser;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -20,93 +24,127 @@ import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.Date;
 import java.util.HexFormat;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * 内置 MCP 令牌服务。Agent 通过本系统暴露的 MCP 端点（/dataRoom/mcp）调用页面工具，
- * 该端点要求 Bearer 令牌认证。启动时为固定账号生成/轮换一个内部令牌，
- * 明文只在内存中持有，用于注入 Agent 的 MCP 客户端请求头，不落盘、不对外暴露。
- */
-@Slf4j
+/** Issues an internal MCP credential for each authenticated local Agent caller. */
 @Service
+@Slf4j
 public class InternalMcpTokenService {
-
-    private static final String TOKEN_PREFIX = "drmcp_";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final String OWNER_SEPARATOR = "::user::";
+    @Resource private McpTokenMapper mcpTokenMapper;
+    @Resource private UserMapper userMapper;
 
-    @Resource
-    private McpTokenMapper mcpTokenMapper;
-    @Resource
-    private UserMapper userMapper;
-
-    /**
-     * 本次启动生效的令牌明文，仅内存持有
-     */
-    private volatile String rawToken;
+    private final Map<String, CachedToken> tokensByUserId = new ConcurrentHashMap<>();
+    private String tokenName;
 
     /**
-     * 创建或轮换内置令牌。失败时记录日志并返回 false，不影响应用启动。
-     *
-     * @param account 令牌归属账号
-     * @param tokenName 固定令牌名称
-     * @return 是否可用
+     * Revoke credentials from earlier processes, including the former shared-account token.
+     * A failure aborts Agent initialization instead of retaining a shared administrator identity.
      */
-    public synchronized boolean ensureInternalToken(String account, String tokenName) {
-        try {
-            UserEntity user = userMapper.selectOne(new LambdaQueryWrapper<UserEntity>()
-                    .eq(UserEntity::getAccount, account)
-                    .eq(UserEntity::getDelFlag, "0")
-                    .last("limit 1"));
-            if (user == null) {
-                log.warn("内置MCP令牌初始化失败：账号 {} 不存在", account);
-                return false;
-            }
-            byte[] bytes = new byte[32];
-            SECURE_RANDOM.nextBytes(bytes);
-            String newRawToken = TOKEN_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-            String newHash = hash(newRawToken);
-            Date expireTime = Date.from(Instant.now().plus(100 * 365L, ChronoUnit.DAYS));
-
-            int updated = mcpTokenMapper.update(null, new LambdaUpdateWrapper<McpTokenEntity>()
-                    .eq(McpTokenEntity::getName, tokenName)
-                    .eq(McpTokenEntity::getUserId, user.getId())
-                    .set(McpTokenEntity::getTokenHash, newHash)
-                    .set(McpTokenEntity::getTokenPrefix, newRawToken.substring(0, 14))
-                    .set(McpTokenEntity::getExpireTime, expireTime)
-                    .set(McpTokenEntity::getTenantCode, user.getTenantCode()));
-            if (updated == 0) {
-                McpTokenEntity entity = new McpTokenEntity();
-                entity.setName(tokenName);
-                entity.setUserId(user.getId());
-                entity.setTenantCode(user.getTenantCode());
-                entity.setTokenHash(newHash);
-                entity.setTokenPrefix(newRawToken.substring(0, 14));
-                entity.setExpireTime(expireTime);
-                entity.setCreateDate(new Date());
-                mcpTokenMapper.insert(entity);
-            }
-            this.rawToken = newRawToken;
-            log.info("内置MCP令牌已就绪（归属账号：{}）", account);
-            return true;
-        } catch (Exception e) {
-            log.error(ExceptionUtils.getStackTrace(e));
-            return false;
+    public synchronized void initialize(String configuredName) {
+        if (StringUtils.isBlank(configuredName)) {
+            throw new IllegalArgumentException("智能体内部令牌名称不能为空");
         }
+        tokenName = configuredName;
+        // Filter literal names again: SQL LIKE treats '_' and '%' in a configured prefix as wildcards.
+        var previous = mcpTokenMapper.selectList(new LambdaQueryWrapper<McpTokenEntity>()
+                .and(q -> q.eq(McpTokenEntity::getName, configuredName)
+                        .or().likeRight(McpTokenEntity::getName, configuredName + OWNER_SEPARATOR)));
+        previous.stream().filter(row -> configuredName.equals(row.getName())
+                || row.getName().startsWith(configuredName + OWNER_SEPARATOR))
+                .forEach(row -> mcpTokenMapper.deleteById(row.getId()));
+        tokensByUserId.clear();
     }
 
-    /**
-     * 获取本次启动的令牌明文；未初始化时返回 null
-     */
-    public String getRawToken() {
-        return rawToken;
+    /** Only the request thread's verified Shiro principal may establish a caller identity. */
+    public CallerIdentity captureCaller(LoginUser principal) {
+        if (principal == null || StringUtils.isBlank(principal.getId())
+                || (principal.getExtProps() != null
+                && Boolean.TRUE.equals(principal.getExtProps().get(PageShareService.SHARE_EXT_FLAG)))) {
+            throw denied();
+        }
+        CallerIdentity identity = new CallerIdentity(principal.getId(), principal.getAccount(), principal.getTenantCode());
+        requireCaller(identity);
+        return identity;
     }
 
-    private String hash(String raw) {
+    /** Recheck the captured identity after crossing the AG-UI executor boundary. */
+    public UserEntity requireCaller(CallerIdentity identity) {
+        if (identity == null) throw denied();
+        UserEntity user = requireDeveloperUser(identity.userId());
+        if (!Objects.equals(identity.account(), user.getAccount())
+                || !Objects.equals(identity.tenantCode(), user.getTenantCode())) {
+            throw denied();
+        }
+        return user;
+    }
+
+    public UserEntity requireDeveloperUser(String userId) {
+        if (StringUtils.isBlank(userId)) throw denied();
+        UserEntity user = userMapper.selectById(userId);
+        if (user == null || !Objects.equals(userId, user.getId()) || !"0".equals(user.getDelFlag())
+                || user.getStatus() != UserStatus.NORMAL || StringUtils.isBlank(user.getAccount())
+                || (user.getExpireDate() != null && !user.getExpireDate().after(new Date()))
+                || user.getRoleCodeList().stream().map(String::trim).noneMatch(role ->
+                        DataRoomRole.DEVELOPER.equals(role) || DataRoomRole.MANAGER.equals(role))) {
+            throw denied();
+        }
+        return user;
+    }
+
+    /** Plaintext stays in memory; MCP authentication reloads the owner and current roles per call. */
+    public synchronized String getOrCreateToken(String userId) {
+        UserEntity user = requireDeveloperUser(userId);
+        if (tokenName == null) throw new IllegalStateException("智能体令牌服务尚未初始化");
+        CachedToken cached = tokensByUserId.get(userId);
+        if (cached != null && Objects.equals(cached.tenantCode(), user.getTenantCode())) {
+            McpTokenEntity row = mcpTokenMapper.selectById(cached.id());
+            if (row != null && "0".equals(row.getDelFlag()) && Objects.equals(row.getUserId(), userId)
+                    && Objects.equals(row.getTenantCode(), user.getTenantCode())
+                    && Objects.equals(row.getTokenHash(), hash(cached.rawToken()))
+                    && row.getExpireTime() != null && row.getExpireTime().after(new Date())) {
+                return cached.rawToken();
+            }
+        }
+        byte[] bytes = new byte[32];
+        SECURE_RANDOM.nextBytes(bytes);
+        String raw = "drmcp_" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        // Replace this user's internal credential only; personal/external-client tokens remain valid.
+        String ownedName = tokenName + OWNER_SEPARATOR + userId;
+        mcpTokenMapper.delete(new LambdaQueryWrapper<McpTokenEntity>()
+                .eq(McpTokenEntity::getName, ownedName).eq(McpTokenEntity::getUserId, userId));
+        McpTokenEntity row = new McpTokenEntity();
+        row.setName(ownedName);
+        row.setUserId(userId);
+        row.setTenantCode(user.getTenantCode());
+        row.setTokenHash(hash(raw));
+        row.setTokenPrefix(raw.substring(0, 14));
+        row.setExpireTime(Date.from(Instant.now().plus(100 * 365L, ChronoUnit.DAYS)));
+        row.setCreateDate(new Date());
+        if (mcpTokenMapper.insert(row) != 1) {
+            throw new DataRoomException("当前用户的智能体凭据初始化失败", 503);
+        }
+        tokensByUserId.put(userId, new CachedToken(row.getId(), raw, user.getTenantCode()));
+        return raw;
+    }
+
+    private static String hash(String raw) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(raw.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
-            log.error(ExceptionUtils.getStackTrace(e));
-            throw new IllegalStateException("当前运行环境不支持SHA-256", e);
+            log.error("SHA-256 unavailable", e);
+            throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
+
+    private static DataRoomException denied() {
+        return new DataRoomException("仅有效的本地开发者或管理员可使用智能体", 403);
+    }
+
+    public record CallerIdentity(String userId, String account, String tenantCode) {}
+    private record CachedToken(String id, String rawToken, String tenantCode) {}
 }

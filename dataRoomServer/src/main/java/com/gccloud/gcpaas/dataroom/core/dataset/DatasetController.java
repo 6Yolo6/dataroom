@@ -52,6 +52,8 @@ public class DatasetController {
     private DatasetMapper datasetMapper;
     @Resource
     private DatasetServiceFactory datasetServiceFactory;
+    @Resource
+    private com.gccloud.gcpaas.dataroom.core.page.access.PageDatasetAccessService pageDatasetAccessService;
 
     @GetMapping("/list")
     @RequiresRoles(value = DataRoomRole.DEVELOPER)
@@ -147,6 +149,7 @@ public class DatasetController {
     @Tool(name = "runDataset", description = "执行DataRoom数据集。参数datasetCode为数据集编码，inputParam为数据集入参键值对；返回数据集执行结果、输出字段和执行状态；输出字段名可作为组件dataset.fields字段绑定的value。")
     
     public Resp<DatasetRunResponse> run(@RequestBody DatasetRunRequest datasetRunRequest) {
+        pageDatasetAccessService.requireRun(datasetRunRequest);
         DatasetEntity datasetEntity = datasetMapper.getByCode(datasetRunRequest.getDatasetCode());
         Assert.isTrue(datasetEntity != null, "数据集不存在");
         AbstractDatasetService dataSetService = datasetServiceFactory.getDatasetService(datasetEntity.getDatasetType().getType());

@@ -4,6 +4,8 @@ import { getCookieName, setCookie } from '@/dataRoom/utils/cookie'
 import { appRoutes } from './routes'
 import { consumeDataRoomToken } from '@/dataRoom/cas'
 import { resolveRouterMode } from './router-mode'
+import { loadCurrentUser } from '@/dataRoom/access/current-user'
+import { getAccessRedirect, isAccessLevel } from '@/dataRoom/access/permissions'
 
 const routerMode = resolveRouterMode(import.meta.env.VITE_ROUTER_MODE)
 const routerHistory =
@@ -16,7 +18,7 @@ const router = createRouter({
   routes: appRoutes,
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const { token, query } = consumeDataRoomToken(to.query, getCookieName())
   if (token) {
     setCookie(token)
@@ -26,6 +28,16 @@ router.beforeEach((to) => {
       hash: to.hash,
       replace: true,
     }
+  }
+
+  // Preview access is resolved by its own page/share request, without a current-user redirect.
+  if (!isAccessLevel(to.meta.access)) return
+  try {
+    const user = await loadCurrentUser()
+    const redirect = getAccessRedirect(user.role, to.meta.access)
+    if (redirect) return { path: redirect, replace: true }
+  } catch {
+    return { path: '/login', replace: true }
   }
 })
 

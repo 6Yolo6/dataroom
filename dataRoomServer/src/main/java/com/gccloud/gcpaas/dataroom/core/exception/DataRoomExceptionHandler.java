@@ -26,10 +26,7 @@ public class DataRoomExceptionHandler {
     @ExceptionHandler(AuthorizationException.class)
     public Resp<String> authorizationException(AuthorizationException e, HttpServletRequest request) {
         log.error(ExceptionUtils.getStackTrace(e));
-        Resp<String> r = new Resp<String>();
-        r.setCode(500);
-        r.setMessage(e.getMessage());
-        return r;
+        return deniedResponse(request);
     }
 
     @ExceptionHandler(UnauthorizedException.class)
@@ -41,14 +38,18 @@ public class DataRoomExceptionHandler {
                 message = message.substring(start);
             }
         }
+        log.error(MessageFormat.format("请检查该用户是否具有指定的权限: {0} ", message));
+        return deniedResponse(request);
+    }
+
+    private Resp<String> deniedResponse(HttpServletRequest request) {
         String uri = request.getRequestURI();
         String contextPath = request.getContextPath();
         if (uri.startsWith(contextPath)) {
             uri = uri.substring(contextPath.length());
         }
-        log.error(MessageFormat.format("请检查该用户是否具有指定的权限: {0} ", message));
         Resp<String> r = new Resp<String>();
-        r.setCode(500);
+        r.setCode(403);
         r.setMessage("您无权限访问 " + uri + " 接口");
         return r;
     }

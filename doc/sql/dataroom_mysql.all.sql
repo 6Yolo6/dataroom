@@ -265,6 +265,25 @@ SELECT '3', 'sharer', '分享者', 'MQhucQR4QZwvLQHmOEbWeVP5hR+oJMZTBHLKcvksa5xs
 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM `dr_user` WHERE `account` = 'sharer');
 
+-- 页面授权：仅新增表，不回填旧页面、不修改已有页面或用户数据。
+-- USER 主体使用 dr_user.id，ROLE 主体使用 manager/developer/sharer。
+-- 未显式授权的旧页面仅管理员可访问；授权不改变用户的粗角色。
+CREATE TABLE IF NOT EXISTS dr_page_acl (
+    id VARCHAR(50) NOT NULL,
+    page_code VARCHAR(100) NOT NULL,
+    subject_type VARCHAR(10) NOT NULL,
+    subject_id VARCHAR(50) NOT NULL,
+    can_view BOOLEAN NOT NULL DEFAULT FALSE,
+    can_edit BOOLEAN NOT NULL DEFAULT FALSE,
+    can_publish BOOLEAN NOT NULL DEFAULT FALSE,
+    can_delete BOOLEAN NOT NULL DEFAULT FALSE,
+    can_share BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (id),
+    CONSTRAINT uk_page_acl_subject UNIQUE (page_code, subject_type, subject_id),
+    CONSTRAINT ck_page_acl_subject_type CHECK (subject_type IN ('USER', 'ROLE')),
+    INDEX idx_page_acl_subject (subject_type, subject_id, page_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='页面授权';
+
 -- Agent对话任务增量升级脚本，适用于MySQL 8.0+，可重复执行。
 -- 执行前必须先备份 dr_agent_task 的结构和全部数据；本升级会永久删除 page_code/page_name/page_type 三列页面摘要。
 -- 保留任务行、其他字段及 transcript 对话记录原文；不从 transcript 回填摘要，不删表、不清空数据。

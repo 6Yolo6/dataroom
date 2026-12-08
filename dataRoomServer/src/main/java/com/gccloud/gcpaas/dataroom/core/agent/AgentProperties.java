@@ -29,13 +29,14 @@ public class AgentProperties {
     private String mcpServerName = "dataroom";
 
     /**
-     * 内置 MCP 令牌名称（启动时自动创建/轮换，仅内存持有明文）
+     * 内置 MCP 令牌名称前缀（按本地用户 ID 独立签发，重启撤销旧令牌）
      */
     private String internalTokenName = "agent-internal";
 
     /**
-     * 内置令牌归属账号（默认管理员）
+     * 旧版兼容配置，不再用此账号代替当前用户执行工具。
      */
+    @Deprecated
     private String internalTokenAccount = "admin";
 
     /** Credential store must be outside the Agent-readable workspace. */

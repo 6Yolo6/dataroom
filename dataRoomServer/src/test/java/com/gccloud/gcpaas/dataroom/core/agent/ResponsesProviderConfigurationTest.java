@@ -4,12 +4,14 @@ import com.gccloud.gcpaas.dataroom.core.agent.responses.ResponsesModel;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
+import io.agentscope.harness.agent.tools.ToolsConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.test.util.ReflectionTestUtils;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class ResponsesProviderConfigurationTest {
     private Model create(String provider) {
@@ -33,10 +35,18 @@ class ResponsesProviderConfigurationTest {
         properties.getModel().setApiKey("local-test-key");
         properties.getModel().setModelName("test-model");
         properties.getModel().setBaseUrl("http://127.0.0.1:19000/v1");
-        DataRoomAgentConfiguration configuration = new DataRoomAgentConfiguration();
+        DataRoomAgentConfiguration configuration = spy(new DataRoomAgentConfiguration());
+        // Exercise the complete model/Harness construction without opening an MCP network client.
+        // Per-user MCP credentials and registration are covered by the identity tests.
+        InternalMcpTokenService tokens = mock(InternalMcpTokenService.class);
+        ReflectionTestUtils.setField(configuration, "internalMcpTokenService", tokens);
+        doReturn(new ToolsConfig()).when(configuration).buildToolsConfig("local-developer-id");
         ReflectionTestUtils.setField(configuration, "agentProperties", properties);
         ReflectionTestUtils.setField(configuration, "workspacePath", workspace);
-        Agent agent = ReflectionTestUtils.invokeMethod(configuration, "createAgent");
+        Agent agent = ReflectionTestUtils.invokeMethod(configuration, "createAgentForUser",
+                "local-developer-id", DataRoomAgentConfiguration.AGENT_ID);
         assertNotNull(agent);
+        verify(tokens).requireDeveloperUser("local-developer-id");
+        verify(configuration).buildToolsConfig("local-developer-id");
     }
 }

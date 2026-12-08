@@ -37,6 +37,7 @@ class PageControllerHistoryTest {
         TableInfoHelper.initTableInfo(new MybatisMapperBuilderAssistant(new MybatisConfiguration(), ""), PageStageEntity.class);
         CapturingPageStageService pageStageService = new CapturingPageStageService();
         PageController controller = new PageController();
+        ReflectionTestUtils.setField(controller, "pageAccessService", org.mockito.Mockito.mock(com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.class));
         ReflectionTestUtils.setField(controller, "pageStageService", pageStageService);
 
         PageStageSearchDto searchDto = new PageStageSearchDto();
@@ -68,6 +69,7 @@ class PageControllerHistoryTest {
         TableInfoHelper.initTableInfo(new MybatisMapperBuilderAssistant(new MybatisConfiguration(), ""), PageStageEntity.class);
         CapturingPageStageService pageStageService = new CapturingPageStageService();
         PageController controller = new PageController();
+        ReflectionTestUtils.setField(controller, "pageAccessService", org.mockito.Mockito.mock(com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.class));
         ReflectionTestUtils.setField(controller, "pageStageService", pageStageService);
 
         PageStageSearchDto searchDto = new PageStageSearchDto();
@@ -88,6 +90,7 @@ class PageControllerHistoryTest {
         TableInfoHelper.initTableInfo(new MybatisMapperBuilderAssistant(new MybatisConfiguration(), ""), PageEntity.class);
         CapturingPageService pageService = new CapturingPageService(true);
         PageController controller = new PageController();
+        ReflectionTestUtils.setField(controller, "pageAccessService", org.mockito.Mockito.mock(com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.class));
         ReflectionTestUtils.setField(controller, "pageService", pageService);
 
         PageThumbnailUpdateDto updateDto = new PageThumbnailUpdateDto();
@@ -118,6 +121,7 @@ class PageControllerHistoryTest {
     @Test
     void updateThumbnailRejectsBlankCode() {
         PageController controller = new PageController();
+        ReflectionTestUtils.setField(controller, "pageAccessService", org.mockito.Mockito.mock(com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.class));
         PageThumbnailUpdateDto updateDto = new PageThumbnailUpdateDto();
         updateDto.setCode(" ");
         updateDto.setThumbnail("/dataRoom/resource/file/cover-1/thumbnail");
@@ -130,6 +134,7 @@ class PageControllerHistoryTest {
     @Test
     void updateThumbnailRejectsBlankThumbnail() {
         PageController controller = new PageController();
+        ReflectionTestUtils.setField(controller, "pageAccessService", org.mockito.Mockito.mock(com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.class));
         PageThumbnailUpdateDto updateDto = new PageThumbnailUpdateDto();
         updateDto.setCode("page-1");
         updateDto.setThumbnail(" ");
@@ -144,6 +149,7 @@ class PageControllerHistoryTest {
         TableInfoHelper.initTableInfo(new MybatisMapperBuilderAssistant(new MybatisConfiguration(), ""), PageEntity.class);
         CapturingPageService pageService = new CapturingPageService(false);
         PageController controller = new PageController();
+        ReflectionTestUtils.setField(controller, "pageAccessService", org.mockito.Mockito.mock(com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.class));
         ReflectionTestUtils.setField(controller, "pageService", pageService);
         PageThumbnailUpdateDto updateDto = new PageThumbnailUpdateDto();
         updateDto.setCode("missing-page");

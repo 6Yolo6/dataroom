@@ -2,26 +2,24 @@
 import logo from '@/dataRoom/assets/logo.png'
 import userAvatar from '@/dataRoom/layout/assets/image/user.png'
 import { useRoute, useRouter } from 'vue-router'
-import request from '@/dataRoom/utils/request.ts'
 import { removeCookie } from '@/dataRoom/utils/cookie'
-import { onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { userApi } from '@/dataRoom/user/api'
 import { getCasConfig, resolveLogoutTarget } from '@/dataRoom/cas'
+import { clearCurrentUser, currentUser } from '@/dataRoom/access/current-user'
+import { hasUserRole } from '@/dataRoom/access/permissions'
 
 const router = useRouter()
 const route = useRoute()
-interface CurrentUser {
-  realName?: string
-  username?: string
-}
 
 const jumpMenu = (path: string) => {
   router.push({
     path: path,
   })
 }
-const username = ref('')
+const username = computed(() => currentUser.value?.realName || currentUser.value?.username || currentUser.value?.account || '')
+const canDevelop = computed(() => hasUserRole(currentUser.value?.role, 'developer'))
 
 // 判断菜单是否激活
 const isMenuActive = (path: string) => {
@@ -38,6 +36,7 @@ const handleCommand = async (command: string) => {
       console.error('退出登录失败:', error)
     } finally {
       removeCookie()
+      clearCurrentUser()
       if (logoutTarget === '/login') {
         await router.push(logoutTarget)
       } else {
@@ -49,11 +48,6 @@ const handleCommand = async (command: string) => {
   }
 }
 
-onMounted(() => {
-  request.get<CurrentUser>(`/dataRoom/user/current`).then((res) => {
-    username.value = res.realName || res.username || ''
-  })
-})
 </script>
 
 <template>
@@ -62,13 +56,14 @@ onMounted(() => {
       <div class="logo" @click="jumpMenu('/')"><img :src="logo" /></div>
       <div class="title">DataRoom设计器</div>
       <div class="menu">
-        <div class="item" :class="{ active: isMenuActive('/dataRoom/agent') }" @click="jumpMenu('/dataRoom/agent')">智能体</div>
-        <div class="item" :class="{ active: isMenuActive('/dataRoom/page') }" @click="jumpMenu('/dataRoom/page/index')">页面设计</div>
-        <div class="item" :class="{ active: isMenuActive('/dataRoom/resource') }" @click="jumpMenu('/dataRoom/resource/index')">素材库</div>
-        <div class="item" :class="{ active: isMenuActive('/dataRoom/dataSource') }" @click="jumpMenu('/dataRoom/dataSource/index')">数据源</div>
-        <div class="item" :class="{ active: isMenuActive('/dataRoom/dataset') }" @click="jumpMenu('/dataRoom/dataset/index')">数据集</div>
-        <div class="item" :class="{ active: isMenuActive('/dataRoom/map') }" @click="jumpMenu('/dataRoom/map/index')">地图</div>
-        <div class="item" :class="{ active: isMenuActive('/dataRoom/console') }" @click="jumpMenu('/dataRoom/console/user')">控制台</div>
+        <div class="item" :class="{ active: isMenuActive('/dataRoom/published') }" @click="jumpMenu('/dataRoom/published')">我的看板</div>
+        <div v-if="canDevelop" class="item" :class="{ active: isMenuActive('/dataRoom/agent') }" @click="jumpMenu('/dataRoom/agent')">智能体</div>
+        <div v-if="canDevelop" class="item" :class="{ active: isMenuActive('/dataRoom/page') }" @click="jumpMenu('/dataRoom/page/index')">页面设计</div>
+        <div v-if="canDevelop" class="item" :class="{ active: isMenuActive('/dataRoom/resource') }" @click="jumpMenu('/dataRoom/resource/index')">素材库</div>
+        <div v-if="canDevelop" class="item" :class="{ active: isMenuActive('/dataRoom/dataSource') }" @click="jumpMenu('/dataRoom/dataSource/index')">数据源</div>
+        <div v-if="canDevelop" class="item" :class="{ active: isMenuActive('/dataRoom/dataset') }" @click="jumpMenu('/dataRoom/dataset/index')">数据集</div>
+        <div v-if="canDevelop" class="item" :class="{ active: isMenuActive('/dataRoom/map') }" @click="jumpMenu('/dataRoom/map/index')">地图</div>
+        <div class="item" :class="{ active: isMenuActive('/dataRoom/console') }" @click="jumpMenu('/dataRoom/console/profile')">控制台</div>
       </div>
       <a class="help-link" href="https://www.yuque.com/gc-starter/dataroom-plus/start" target="_blank" rel="noopener noreferrer">帮助</a>
       <div class="user">

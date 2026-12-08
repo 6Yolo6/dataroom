@@ -24,16 +24,20 @@ public class PageShareController {
 
     @Resource
     private PageShareService pageShareService;
+    @Resource
+    private com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService pageAccessService;
 
     @GetMapping("/detail/{pageCode}")
     @RequiresRoles(value = DataRoomRole.DEVELOPER)
     public Resp<PageShareVo> detail(@PathVariable("pageCode") String pageCode) {
+        pageAccessService.require(pageCode, com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.Action.SHARE);
         return Resp.success(pageShareService.detail(pageCode));
     }
 
     @PostMapping("/save")
     @RequiresRoles(value = DataRoomRole.DEVELOPER)
     public Resp<PageShareVo> save(@RequestBody PageShareSaveDto dto) {
+        pageAccessService.require(dto.getPageCode(), com.gccloud.gcpaas.dataroom.core.page.access.PageAccessService.Action.SHARE);
         return Resp.success(pageShareService.save(dto));
     }
 }

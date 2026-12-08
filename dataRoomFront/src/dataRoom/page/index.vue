@@ -5,6 +5,7 @@ import { Cellphone, Cpu, Document, EditPen, Folder, Monitor, MoreFilled, Plus, S
 import { useRouter } from 'vue-router'
 import { pageApi, type PageEntity } from './api'
 import PageShareDialog from './components/PageShareDialog.vue'
+import PageAccessDialog from './components/PageAccessDialog.vue'
 import visualScreenPlaceholder from './assets/image/大屏占位符.png'
 import pagePlaceholder from './assets/image/仪表盘占位符.png'
 import directoryPlaceholder from './assets/image/目录占位符.png'
@@ -12,6 +13,7 @@ import { PageStatus } from '@/dataRoom/constants/PageStatus.ts'
 import { PageType } from '@/dataRoom/constants/PageType.ts'
 import { getPageDesignPath, getPagePreviewPath, shouldPublishBeforePreview } from './page-route.ts'
 import { getPageThumbnailSrc, isDirectoryPageType } from './page-thumbnail.ts'
+import { canPageAction, type PageAction } from '@/dataRoom/access/permissions'
 
 interface AddTypeOption {
   type: string
@@ -54,6 +56,8 @@ const loading = ref(false)
 const addDialogVisible = ref(false)
 const shareDialogVisible = ref(false)
 const currentSharePage = ref<PageEntity | null>(null)
+const accessDialogVisible = ref(false)
+const currentAccessPage = ref<PageEntity | null>(null)
 const breadcrumbs = ref<BreadcrumbItem[]>([{ code: 'root', name: '全部' }])
 const currentParentCode = ref('root')
 
@@ -63,11 +67,11 @@ const isPublishedStatus = (status?: string) => status?.toLowerCase() === PageSta
 
 const isMessageBoxCancel = (error: unknown) => ['cancel', 'close'].includes(String(error))
 
-const canOperatePage = (item: PageEntity) => !isDirectoryPage(item.pageType)
+const canPublishPage = (item: PageEntity) => canPageAction(item, 'publish')
 
-const canPublishPage = (item: PageEntity) => canOperatePage(item) && !isPublishedStatus(item.pageStatus)
+const canOfflinePage = (item: PageEntity) => canPageAction(item, 'offline')
 
-const canOfflinePage = (item: PageEntity) => canOperatePage(item) && isPublishedStatus(item.pageStatus)
+const hasCardActions = (item: PageEntity) => (['rename', 'design', 'publish', 'offline', 'preview', 'copy', 'share', 'access', 'delete'] as const).some((action) => canPageAction(item, action))
 
 const getTypeName = (pageType?: string) => {
   switch (pageType) {
@@ -171,6 +175,7 @@ const handleEdit = async (item: PageEntity) => {
 }
 
 const handleDesign = (item: PageEntity) => {
+  if (!canPageAction(item, 'design')) return
   openRouteInNewWindow(getPageDesignPath(item))
 }
 
@@ -249,6 +254,7 @@ const handleCopy = async (page: PageEntity) => {
 }
 
 const handlePreview = async (page: PageEntity) => {
+  if (!canPageAction(page, 'preview')) return
   const previewPath = getPagePreviewPath(page)
   if (!previewPath) {
     return
@@ -285,6 +291,11 @@ const handleShare = (page: PageEntity) => {
   shareDialogVisible.value = true
 }
 
+const handleAccess = (page: PageEntity) => {
+  currentAccessPage.value = page
+  accessDialogVisible.value = true
+}
+
 const handleCardClick = (item: PageEntity) => {
   if (isDirectoryPage(item.pageType)) {
     currentParentCode.value = item.code
@@ -296,10 +307,13 @@ const handleCardClick = (item: PageEntity) => {
     return
   }
 
-  handleDesign(item)
+  if (canPageAction(item, 'design')) handleDesign(item)
+  else if (canPageAction(item, 'preview')) void handlePreview(item)
 }
 
 const handleCardCommand = (command: string, item: PageEntity) => {
+  const action = command === 'edit' ? 'rename' : command
+  if (!canPageAction(item, action as PageAction)) return
   switch (command) {
     case 'edit':
       void handleEdit(item)
@@ -324,6 +338,9 @@ const handleCardCommand = (command: string, item: PageEntity) => {
       break
     case 'share':
       handleShare(item)
+      break
+    case 'access':
+      handleAccess(item)
       break
   }
 }
@@ -399,10 +416,10 @@ onMounted(() => {
                   </div>
                 </template>
               </el-image>
-              <div v-if="canOperatePage(item)" class="card-hover-overlay" @click.stop>
+              <div v-if="canPageAction(item, 'design') || canPageAction(item, 'preview')" class="card-hover-overlay" @click.stop>
                 <div class="card-hover-actions">
-                  <el-button :icon="EditPen" @click="handleCardCommand('design', item)">设计</el-button>
-                  <el-button :icon="View" @click="handleCardCommand('preview', item)">访问</el-button>
+                  <el-button v-if="canPageAction(item, 'design')" :icon="EditPen" @click="handleCardCommand('design', item)">设计</el-button>
+                  <el-button v-if="canPageAction(item, 'preview')" :icon="View" @click="handleCardCommand('preview', item)">访问</el-button>
                 </div>
               </div>
             </div>
@@ -415,20 +432,21 @@ onMounted(() => {
                 <el-tag :type="getStatusType(item.pageStatus)" size="small" v-if="item.pageType !== PageType.DIRECTORY">
                   {{ getStatusName(item.pageStatus) }}
                 </el-tag>
-                <el-dropdown trigger="click" @command="(command: string) => handleCardCommand(command, item)">
+                <el-dropdown v-if="hasCardActions(item)" trigger="click" @command="(command: string) => handleCardCommand(command, item)">
                   <el-icon class="more-icon">
                     <MoreFilled />
                   </el-icon>
                   <template #dropdown>
                     <el-dropdown-menu>
-                      <el-dropdown-item command="edit">编辑</el-dropdown-item>
-                      <el-dropdown-item command="design" v-if="canOperatePage(item)">设计</el-dropdown-item>
+                      <el-dropdown-item command="edit" v-if="canPageAction(item, 'rename')">重命名</el-dropdown-item>
+                      <el-dropdown-item command="design" v-if="canPageAction(item, 'design')">设计</el-dropdown-item>
                       <el-dropdown-item command="publish" v-if="canPublishPage(item)">发布</el-dropdown-item>
                       <el-dropdown-item command="offline" v-if="canOfflinePage(item)">取消发布</el-dropdown-item>
-                      <el-dropdown-item command="preview" v-if="canOperatePage(item)">访问</el-dropdown-item>
-                      <el-dropdown-item command="copy" v-if="canOperatePage(item)">复制</el-dropdown-item>
-                      <el-dropdown-item command="share" v-if="canOperatePage(item)">分享</el-dropdown-item>
-                      <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                      <el-dropdown-item command="preview" v-if="canPageAction(item, 'preview')">访问</el-dropdown-item>
+                      <el-dropdown-item command="copy" v-if="canPageAction(item, 'copy')">复制</el-dropdown-item>
+                      <el-dropdown-item command="share" v-if="canPageAction(item, 'share')">分享</el-dropdown-item>
+                      <el-dropdown-item command="access" v-if="canPageAction(item, 'access')">授权</el-dropdown-item>
+                      <el-dropdown-item command="delete" v-if="canPageAction(item, 'delete')" divided>删除</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
                 </el-dropdown>
@@ -454,6 +472,7 @@ onMounted(() => {
     </el-dialog>
 
     <PageShareDialog v-model="shareDialogVisible" :page="currentSharePage" />
+    <PageAccessDialog v-model="accessDialogVisible" :page="currentAccessPage" @saved="getPageList" />
   </div>
 </template>
 

@@ -1,6 +1,7 @@
 import request from '@/dataRoom/utils/request'
 import type { PageHistoryRemark } from '@/dataRoom/designer/utils/page-history-remark.ts'
 import type {PageStageEntity} from "@/dataRoom/page/type/PageStageEntity.ts";
+import type { PageAccessGrant, PagePermissions } from '@/dataRoom/access/permissions'
 
 /**
  * 页面实体接口
@@ -16,6 +17,19 @@ export interface PageEntity {
   createDate?: string
   updateDate?: string
   remark?: string
+  permissions?: PagePermissions
+}
+
+export interface PageAccessConfig {
+  pageCode: string
+  grants: PageAccessGrant[]
+}
+
+export interface PageAccessUser {
+  id: string
+  account: string
+  username: string
+  role: string
 }
 
 /**
@@ -99,6 +113,22 @@ export const pageApi = {
    */
   list(params?: { name?: string; parentCode?: string }) {
     return request.get<PageEntity[]>('/dataRoom/page/list', params)
+  },
+
+  published(params?: { name?: string }) {
+    return request.get<PageEntity[]>('/dataRoom/page/published', params)
+  },
+
+  accessDetail(pageCode: string) {
+    return request.get<PageAccessConfig>(`/dataRoom/page/access/${encodeURIComponent(pageCode)}`)
+  },
+
+  saveAccess(data: PageAccessConfig) {
+    return request.post<void>('/dataRoom/page/access/save', data)
+  },
+
+  accessUsers(keyword?: string) {
+    return request.get<PageAccessUser[]>('/dataRoom/page/access/users', keyword ? { keyword } : undefined)
   },
 
   /**

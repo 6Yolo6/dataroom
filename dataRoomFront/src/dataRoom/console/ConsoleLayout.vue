@@ -1,17 +1,20 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { currentUser } from '@/dataRoom/access/current-user'
+import { hasUserRole, type AppRole } from '@/dataRoom/access/permissions'
 
 interface ConsoleMenuItem {
   key: string
   label: string
   path: string
+  role?: AppRole
 }
 
 const router = useRouter()
 const route = useRoute()
 
-const consoleMenus: ConsoleMenuItem[] = [
+const allConsoleMenus: ConsoleMenuItem[] = [
   {
     key: 'profile',
     label: '个人信息',
@@ -21,27 +24,32 @@ const consoleMenus: ConsoleMenuItem[] = [
     key: 'user',
     label: '用户管理',
     path: '/dataRoom/console/user',
+    role: 'manager',
   },
   {
     key: 'log',
     label: '访问日志',
     path: '/dataRoom/console/log',
+    role: 'manager',
   },
   {
     key: 'model-sources',
     label: '模型源配置',
     path: '/dataRoom/console/model-sources',
+    role: 'manager',
   },
   {
     key: 'ai-generation',
-    label: 'AI生成',
+    label: 'AI生成与MCP',
     path: '/dataRoom/console/ai-generation',
+    role: 'developer',
   },
 ]
+const consoleMenus = computed(() => allConsoleMenus.filter((item) => !item.role || hasUserRole(currentUser.value?.role, item.role)))
 const defaultConsolePath = '/dataRoom/console/profile'
 
 const activeMenuPath = computed(() => {
-  const matchedMenu = consoleMenus.find((item) => route.path.startsWith(item.path))
+  const matchedMenu = consoleMenus.value.find((item) => route.path.startsWith(item.path))
   return matchedMenu?.path || defaultConsolePath
 })
 

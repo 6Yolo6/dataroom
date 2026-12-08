@@ -18,9 +18,12 @@ public class RealtimeDatasetWebSocketConfiguration implements WebSocketConfigure
 
     private final RealtimeDatasetWebSocketHandler realtimeDatasetWebSocketHandler;
 
+    private final DeveloperDatasetHandshakeInterceptor developerDatasetHandshakeInterceptor;
+
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(realtimeDatasetWebSocketHandler, SUBSCRIBE_ENDPOINT)
+                .addInterceptors(developerDatasetHandshakeInterceptor)
                 .setAllowedOriginPatterns("*");
     }
 }
