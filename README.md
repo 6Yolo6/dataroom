@@ -49,6 +49,34 @@ npm run build
 
 内置智能体暂未接通图片和文件上传；参考图需求通过支持视觉输入的外部客户端与 MCP 完成。
 
+## 定制验收截图
+
+以下截图来自本地定制版本的浏览器验收，图片文件位于 `doc/image/custom/`。模型源配置与错误诊断截图使用本机模拟源，展示配置和诊断效果。
+
+### 多模型源配置与错误诊断
+
+模型源页面支持自定义显示名称、独立模型 ID、多个 API 来源和默认来源。错误面板展示脱敏的上游错误字段与本机追踪 ID，便于定位 Responses 调用失败。
+
+![多模型源配置](doc/image/custom/model-source-settings.png)
+
+![Responses 错误诊断](doc/image/custom/agent-error-diagnostics.png)
+
+### 年度组合图与交互下钻
+
+测试看板基于测试表 `expert_score_detail`，默认展示 2021–2025 年度堆叠柱状图与同比折线。统计口径为评分记录数 `COUNT(*)`。点击类别进入分支，再点击分支进入子分支；年份范围筛选会同步更新横轴和下钻结果。
+
+![年度堆叠柱状图与折线图](doc/image/custom/overview.png)
+
+![年份范围筛选](doc/image/custom/range-2022-2024.png)
+
+![类别下钻到分支](doc/image/custom/project-branches.png)
+
+![分支下钻到子分支](doc/image/custom/patent-depth3.png)
+
+组合图由原生 `DrEcharts` 组件承载，其他原生组件仍可在设计器中继续编辑。
+
+![原生组件设计器](doc/image/custom/native-designer.png)
+
 ## 项目文档
 
 - [二次开发说明：构建、配置、存储与验证](CUSTOMIZATION.md)
