@@ -14,7 +14,7 @@ conflicting library packages to `com.gccloud.gcpaas.agentcompat.*`. The
 their original packages. Jackson 2 and Jackson 3 already have separate names.
 The server packaging excludes original `io.agentscope` artifacts so runtime
 class loading has exactly one copy. Their Maven dependencies still provide
-shared libraries. Spring auto-configuration imports, service provider metadata and upstream notices are retained by shade
+shared libraries. Spring auto-configuration imports, service provider metadata and third-party license notices are retained by shade
 transformers. No minimization is used because tools are loaded reflectively.
 
 Build from the reactor root with `mvn -pl dataRoomServer -am verify`, using the

@@ -114,6 +114,6 @@ done
 )
 echo "${RELEASE_NAME}.zip包构建完毕"
 echo "部署包绝对路径: $ZIP_PATH"
-echo "部署教程: https://www.yuque.com/gc-starter/dataroom-plus/deploy"
+echo "部署说明: README.md / CUSTOMIZATION.md"
 
 cleanup_target "$PACKAGE_DIR"

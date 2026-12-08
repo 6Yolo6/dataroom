@@ -127,6 +127,6 @@ foreach ($scriptName in $packageScripts) {
 Compress-Archive -Path $packageDir -DestinationPath $zipPath -Force
 Write-Host "$releaseName.zip包构建完毕"
 Write-Host "部署包绝对路径: $zipPath"
-Write-Host "部署教程: https://www.yuque.com/gc-starter/dataroom-plus/deploy"
+Write-Host "部署说明: README.md / CUSTOMIZATION.md"
 
 Remove-Item -Path $packageDir -Recurse -Force
